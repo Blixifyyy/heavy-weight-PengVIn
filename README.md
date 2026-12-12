@@ -5,6 +5,12 @@ An addon for [Kerosene](https://kerosene.gg): GTA VI, Xbox Series build 1.0.2.1,
 The game has four body fat levels. This adds ten more on top for Lucia and Jason: Chubby 1-4, High 1-5 and Max.
 Eat too much and sleep, and they go on gaining; train and eat less, and they lose it again, one stage a night.
 
+<p>
+  <img src="screenshots/lucia-on-the-couch.jpg" height="300" alt="Lucia on the couch">
+  <img src="screenshots/jason.jpg" height="300" alt="Jason in an open shirt">
+  <img src="screenshots/lucia-at-the-store.jpg" height="300" alt="Lucia eating a snack at the store">
+</p>
+
 ## What it does
 
 - Body, face and clothes follow the stage, for the one you play, the companion, the wardrobe and the pause menu.
