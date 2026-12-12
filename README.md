@@ -53,6 +53,10 @@ build.bat
 
 `settings\` goes into `mods\Kerosene\addons\heavy-weight\`, `build\HeavyWeight.asi` into `mods\`.
 
+## License
+
+MIT, see [LICENSE](LICENSE). Please keep the credits below when you reuse it.
+
 ## Credits
 
 See [CREDITS.txt](CREDITS.txt): built on the work of **KLVS and Z-ROX**, Modmee, the Kerosene contributors, letilav0 and 0x000NULL.
