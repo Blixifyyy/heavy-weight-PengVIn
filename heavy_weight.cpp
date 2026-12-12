@@ -172,15 +172,18 @@ using Face = std::array<float, NF>;
 // A Kerosene Body Shape file for one character: the absolute control values it gives, and its deltas (abs - base).
 // Of Kerosene's Clothes Fit rows only fit.shoulder_w (centimetres) is used; clothes follow the body by themselves.
 // fit.arms_out (degrees) is ours: hanging arms held away from the body.
+// fit.hips_gap (centimetres, also below 0): arms pushed softly off the hips, this far at least.
 // stats.weight: pounds, for the pause menu's page.
 // physics.belly (percent), physics.belly_soft, physics.belly_rest (0-100): how the belly swings.
 constexpr float kShoulderMax = 10.f, kArmsOutMax = 30.f, kBellyMax = 150.f;
+constexpr float kNoGap = -1000.f;  // (not given: no push)
 struct BellyMove { float swing = 0, soft = 50.f, rest = 50.f; };
 struct ShapeFile {
     bool ok = false;
     Vec abs, delta;
     float shoulder = 0;  // shoulder width, centimetres
     float armsOut = 0;   // hanging arms turned out, degrees
+    float hipsGap = kNoGap;  // the arms are pushed off the hips: the gap kept, centimetres
     BellyMove belly;
     float weight = 0;    // pounds; 0: not given
     Face face{};
@@ -233,6 +236,8 @@ ShapeFile loadShape(const std::string& file, const char* who) {
         if (std::isfinite(v)) to = std::min(most, std::max(0.f, v));
     };
     row("stats.weight", s.weight, 2000.f);
+    if (auto it = kv.find(p + "fit.hips_gap"); it != kv.end())
+        if (const float v = strtof(it->second.c_str(), nullptr); std::isfinite(v)) s.hipsGap = std::min(15.f, std::max(-15.f, v));
     row("physics.belly", s.belly.swing, kBellyMax), row("physics.belly_soft", s.belly.soft, 100.f), row("physics.belly_rest", s.belly.rest, 100.f);
     int faces = 0;
     for (auto& e : kv) {
@@ -279,24 +284,17 @@ void saveState() {
     std::ofstream f(g_dir + "state.ini", std::ios::trunc);
     if (!f) return;
     f << "# Heavy Weight state. vanilla: the game's fat level (0 Low .. 3 Max). extra: stages added on top.\n";
-    f << "# ref<N>.*: the game's own fat controls seen at vanilla level N (learned). Delete a line to relearn it.\n";
     char hint[40];
     snprintf(hint, sizeof hint, "find.hint=%llX\n", (unsigned long long)g_findHint);
     f << hint;
     for (int w = 0; w < 2; ++w) {
         const State& s = g_st[w];
         f << whoKey(w) << ".vanilla=" << s.vanilla << "\n" << whoKey(w) << ".extra=" << s.extra << "\n";
-        for (int r = 0; r < 4; ++r)
-            for (auto& kv : s.ref[r]) {
-                char b[96];
-                snprintf(b, sizeof b, "%s.ref%d.%08X=%g\n", whoKey(w), r, kv.first, double(kv.second));
-                f << b;
-            }
     }
     g_dirty = false;
 }
-// The game's own fat controls of both at each of its levels (1.0.2.1, as learned in game): a new player needn't pass through
-// them all before the stages start from the right body.
+// The game's own fat controls of both at each of its levels (1.0.2.1, read in game at Low muscle). Up to 0.22 they were
+// learned on the way, and a muscular body was taken for the level's.
 struct RefRow { uint32_t id; float at[2][4]; };  // Jason, Lucia: Low, Medium, High, Max
 const RefRow kRefs[] = {
     {0x0978BF99u, {{0.0f, 0.0f, 0.0f, 0.44f}, {0.25f, 0.4f, 0.45f, 0.55f}}},
@@ -332,17 +330,8 @@ void loadState() {
         const std::string p = whoKey(w);
         if (kv.count(p + ".vanilla")) s.vanilla = std::max(-1, std::min(3, atoi(kv[p + ".vanilla"].c_str())));
         if (kv.count(p + ".extra")) s.extra = std::max(-3, std::min(kStages - 1, atoi(kv[p + ".extra"].c_str())));
-        for (int r = 0; r < 4; ++r) {
-            const std::string rp = p + ".ref" + std::to_string(r) + ".";
-            for (auto& e : kv)
-                if (e.first.compare(0, rp.size(), rp) == 0) {
-                    const uint32_t id = uint32_t(strtoul(e.first.c_str() + rp.size(), nullptr, 16));
-                    const float v = strtof(e.second.c_str(), nullptr);
-                    if (id && std::isfinite(v)) s.ref[r][id] = v;
-                }
-            if (s.ref[r].empty())
-                for (const RefRow& row : kRefs) s.ref[r][row.id] = row.at[w][r];
-        }
+        for (int r = 0; r < 4; ++r)
+            for (const RefRow& row : kRefs) s.ref[r][row.id] = row.at[w][r];
     }
 }
 
@@ -534,7 +523,6 @@ std::vector<Hold> g_parked;  // what was held when the played character changed:
 int g_pedWho = -1;
 double g_now = 0;
 int g_shownStage[2] = {-2, -2};
-std::string g_last = "-";
 
 Ped g_whoPed;
 int g_whoCached = -1;
@@ -691,133 +679,31 @@ bool adopt(Hold& h, int who, const Vec& now) {
     return true;
 }
 
-// ---- the game's Max look under our stages ----
-// The face isn't in the controls: the game's Max body type brings a fuller face and a double chin, which the other levels
-// don't have (seen in game with the same body over each). The fitness settings name a kit for each muscle and fat level
-// ({id, kit, muscle points, fat points, muscle level, fat level}, 24 bytes a row), and the fitness script puts the level's
-// kit on when the level changes in the night and in a load. While a character's stage asks for the fuller face, every row
-// names the Max kit, so whatever level the game sets, it dresses her with that; the level itself stays the game's.
-// (Changing the look of the living ped was tried, 0.13.1: the game takes the change and puts its own back.)
-constexpr uint32_t kFitness = 0x09E24FD8;
-int g_faceFrom = kVanillaMax;         // Fuller Face From: the first stage with it; kStages: never
-bool g_maxLook[2] = {false, false};   // the Max body type is worn at another level (lookTick)
-struct Kits { uintptr_t rows = 0, at = 0, ctrl = 0; int n = 0; uint32_t was[20] = {}; bool ours = false; };
-Kits g_kits[2];
-volatile LONG g_kitWant[2] = {0, 0}, g_kitsBusy = 0, g_kitsSet = 0;  // asked for by the tick; one thread at a time; tables changed so far (for the log)
-volatile ULONGLONG g_kitsAt = 0;
 bool recPut(uintptr_t a, uint32_t v);
-bool findKits(int w) {
-    Kits& k = g_kits[w];
-    uintptr_t set = 0, ctrl = 0;
-    if (!rd(g_base + kFitness, set) || !rd(set + 0x30, ctrl)) return false;
-    for (uintptr_t a = ctrl; a < ctrl + 0x4000; a += 4) {
-        uint32_t ch = 0, n = 0;
-        uintptr_t rows = 0;
-        if (!rd(a, ch)) return false;
-        if (ch != (w == JASON ? kJasonHash : kLuciaHash) || !rd(a + 0x4C, n) || !rd(a + 0x50, rows) || n < 16 || n > 20) continue;
-        bool ok = true;
-        uint32_t was[20] = {};
-        for (uint32_t i = 0; i < n && ok; ++i) {
-            uint32_t r[6] = {};
-            ok = rd(rows + i * 24, r) && r[0] == i && (i >= 16 || (r[4] == i / 4 && r[5] == i % 4)) && r[1] != 0;
-            was[i] = r[1];
-        }
-        if (!ok || was[0] == was[3]) continue;  // (the second: ours already, not the game's own)
-        k.at = a, k.ctrl = ctrl, k.rows = rows, k.n = int(n), k.ours = false;
-        memcpy(k.was, was, sizeof was);
-        return true;
-    }
-    return false;
-}
-void setKits(int w, bool ours) {
-    Kits& k = g_kits[w];
-    if (ours == k.ours || (ours && !findKits(w))) return;
-    for (int i = 0; i < 16 && k.rows; ++i) {
-        const uint32_t from = ours ? k.was[i] : k.was[3], to = ours ? k.was[3] : k.was[i];
-        uint32_t now = 0;
-        if (i != 3 && rd(k.rows + size_t(i) * 24 + 4, now) && now == from) recPut(k.rows + size_t(i) * 24 + 4, to);
-    }
-    k.ours = ours;
-    InterlockedIncrement(&g_kitsSet);
-}
-// A load makes the table anew elsewhere and dresses the characters from it before our tick runs again, so this is also
-// called as the layer opens files and as the game writes body values: plain memory, every few milliseconds at most.
-void kitsTick(bool now = false) {
-    if (g_gameState <= 0 || (!now && GetTickCount64() - g_kitsAt < 4)) return;
-    if (InterlockedCompareExchange(&g_kitsBusy, 1, 0) != 0) return;
-    g_kitsAt = GetTickCount64();
-    for (int w = 0; w < 2; ++w) {
-        Kits& k = g_kits[w];
-        uintptr_t set = 0, ctrl = 0, rows = 0;
-        uint32_t low = 0;
-        if (!rd(g_base + kFitness, set) || !set || !rd(set + 0x30, ctrl) || !ctrl) continue;
-        if (k.ours && !(ctrl == k.ctrl && rd(k.at + 0x50, rows) && rows == k.rows && rd(rows + 4, low) && low == k.was[3])) k.ours = false, k.rows = 0;
-        setKits(w, g_kitWant[w] != 0);
-    }
-    InterlockedExchange(&g_kitsBusy, 0);
-}
-// What the game's record says the level is, counting a step staged for tonight (stageRedress): only those wait in the
-// record by day, and the game's own saves may hold one.
+// What the game's record says the level is, counting a step that waits in it by day: the game itself works its step out in the
+// night, so such a one is this mod's, from a save made with 0.14 to 0.22 (they had her dressed anew that way).
 int levelOf(const uint32_t* f) {
     if (int32_t(f[3]) == 1 && f[2] < 3) return int(f[2]) + 1;
     if (int32_t(f[3]) == -1 && f[2] == 1) return 0;
     return int(f[2]);
 }
-volatile LONG g_redress[2] = {-1, -1};  // a step to this level from beside it is staged for tonight, so that she's dressed anew
 
-// The vanilla level from the game's own fat controls. Changes are learned as the game makes them.
+// The vanilla level from the game's own fat controls.
 bool g_attrHooked = false;
 void classify(int who) {
     State& s = g_st[who];
-    if (s.vanilla < 0) return;
+    if (s.vanilla < 0 || g_attrHooked) return;  // (the level comes from the game's report)
     const Vec fat = fatOnly(g_main.own);
     if (fat.empty()) return;
-    if (g_maxLook[who]) return;  // the Max look's values, not this level's
-    if (s.vanilla != kVanillaMax && !s.ref[kVanillaMax].empty() && std::fabs(fatIndex(fat) - fatIndex(s.ref[kVanillaMax])) < 1e-3f) return;  // (not redressed yet)
-    if (g_attrHooked) {  // the level comes from the game's report: this body is that level's
-        s.ref[s.vanilla] = fat;
-        g_dirty = true;
-        return;
-    }
     const float fi = fatIndex(fat);
-    if (s.ref[s.vanilla].empty()) {
-        s.ref[s.vanilla] = fat;
-        g_dirty = true;
-        logf("%s: learned vanilla %s (fat index %.3f)", whoName(who), kVanillaName[s.vanilla], fi);
-        return;
-    }
-    constexpr float kEps = 0.02f;
-    if (std::fabs(fi - fatIndex(s.ref[s.vanilla])) <= kEps) return;
-    // a level already seen?
     int best = -1;
-    float bd = kEps;
+    float bd = 0.02f;
     for (int r = 0; r < 4; ++r)
-        if (!s.ref[r].empty()) {
-            const float d = std::fabs(fi - fatIndex(s.ref[r]));
-            if (d <= bd) bd = d, best = r;
-        }
-    const int was = s.vanilla;
-    if (best >= 0) {
-        s.vanilla = best;
-    } else {
-        const int dir = fi > fatIndex(s.ref[s.vanilla]) ? 1 : -1;
-        const int to = std::max(0, std::min(kVanillaMax, s.vanilla + dir));
-        if (to == s.vanilla) {
-            // the same level, another body (muscle changed?): keep the newer one
-            s.ref[to] = fat;
-            logf("%s: vanilla %s body changed (fat index %.3f), kept", whoName(who), kVanillaName[to], fi);
-            g_dirty = true;
-            return;
-        }
-        s.vanilla = to;
-        s.ref[to] = fat;
-        logf("%s: learned vanilla %s (fat index %.3f)", whoName(who), kVanillaName[to], fi);
-    }
+        if (const float d = std::fabs(fi - fatIndex(s.ref[r])); d <= bd) bd = d, best = r;
+    if (best < 0 || best == s.vanilla) return;
+    logf("%s: the body is vanilla %s now (was %s)", whoName(who), kVanillaName[best], kVanillaName[s.vanilla]);
+    s.vanilla = best;
     g_dirty = true;
-    char b[96];
-    snprintf(b, sizeof b, "game: %s -> %s", kVanillaName[was], kVanillaName[s.vanilla]);
-    g_last = b;
-    logf("%s: vanilla level %s -> %s", whoName(who), kVanillaName[was], kVanillaName[s.vanilla]);
 }
 
 // ============================================================================================
@@ -868,7 +754,6 @@ HANDLE WINAPI hookCreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURIT
     if (name && h != INVALID_HANDLE_VALUE) {
         const DWORD err = GetLastError();
         noteFile(name, access, disp);
-        kitsTick();
         SetLastError(err);
     }
     InterlockedDecrement(&g_inHook);
@@ -953,9 +838,6 @@ void applyLoad(int slot) {
     g_dirty = true;
     g_shownStage[0] = g_shownStage[1] = -2;
     liveInvalidate(8.0);  // the world was rebuilt: new record objects
-    char b[64];
-    snprintf(b, sizeof b, "loaded save slot %d", slot);
-    g_last = b;
     logf("save slot %d loaded: Lucia vanilla %d extra %d, Jason vanilla %d extra %d", slot, g_st[LUCIA].vanilla,
          g_st[LUCIA].extra, g_st[JASON].vanilla, g_st[JASON].extra);
 }
@@ -980,9 +862,6 @@ void takeSaveEvents() {
             saveSlots();
             if (e.slot != lastSaved || g_now - lastSavedAt > 5) {
                 logf("save slot %d written: stages kept with it", e.slot);
-                char b[64];
-                snprintf(b, sizeof b, "saved to slot %d", e.slot);
-                g_last = b;
             }
             lastSaved = e.slot, lastSavedAt = g_now;
         }
@@ -1108,38 +987,10 @@ void scanTwins() {
         logf("twin of %s found: ped %llX (pool slot %d, by %s; its body %s, fat index %.3f, the played ped's %.3f)", whoName(g_pedWho),
              (unsigned long long)obj, i, byModel ? "model" : "body", ours ? "is ours already" : same ? "is the game's" : "differs",
              fatIndex(fatOnly(body)), fatIndex(fatOnly(g_main.own)));
-        g_last = "twin found (wardrobe?)";
     }
     if (peds != g_poolSeen) g_poolSeen = peds;
 }
 // For the log: every ped in the pool with body controls that could be a copy of the played one (Tools page).
-void logCopies() {
-    uintptr_t vt = 0, pool = 0, arr = 0;
-    uint32_t stride = 0;
-    if (!rd(g_main.ped, vt) || !rd(g_base + kPedPoolRva, pool) || !rd(pool, arr) || !rd(pool + 8, stride) || stride < 0x100 || stride > 0x10000)
-        return logf("copies: the ped pool can't be read");
-    const uintptr_t model = modelRecord(g_main.ped);
-    logf("copies: played ped %llX model %llX store %llX fat index %.3f, %d twin(s) held", (unsigned long long)g_main.ped, (unsigned long long)model,
-         (unsigned long long)g_main.store, fatIndex(fatOnly(g_main.own)), int(g_twins.size()));
-    int peds = 0, shown = 0;
-    for (int i = 0; i < 4096; ++i) {
-        const uintptr_t obj = poolObject(arr, stride, i);
-        uintptr_t v = 0;
-        if (!rd(obj, v)) break;
-        if (v < g_base || v >= g_base + kImageSize) continue;
-        ++peds;
-        const bool sameModel = modelRecord(obj) == model;
-        if (v != vt && !sameModel) continue;
-        Vec body;
-        if (v == vt) readDofs(storeOf(obj), body);
-        if (!sameModel && (body.empty() || std::fabs(fatIndex(fatOnly(body)) - fatIndex(fatOnly(g_main.own))) > 0.05f)) continue;
-        if (++shown > 24) break;
-        logf("copies: slot %d ped %llX%s model %s, %d controls, fat index %.3f", i, (unsigned long long)obj, v == vt ? "" : " (another class)",
-             sameModel ? "the same" : "another", int(body.size()), fatIndex(fatOnly(body)));
-    }
-    logf("copies: %d peds in the pool, %d listed", peds, shown);
-}
-
 // ---- fitness record (the fitness script's per-character data) ------------------------------------
 // From the decrypted saves (ScriptSaveBlocks[15], 2026-12-10): per character {character hash, fat level, fat level,
 // 0, float progress, 0, 0, 0, 0, int, int, int, int 0-100, time, bool}. The script keeps it in memory; it is found by
@@ -1349,7 +1200,6 @@ __declspec(noinline) void findLaunch() {
 }
 void liveInvalidate(double delay) {
     g_rec[0].S = g_rec[1].S = 0;
-    g_redress[0] = g_redress[1] = -1;
     g_convert[0] = g_convert[1] = false;
     g_findFails = 0;
     g_findAt = g_now + delay;
@@ -1391,15 +1241,7 @@ int32_t holdReport(uint32_t ch, int32_t value) {
     if (!recOk(w, f) || int32_t(f[2]) != value) return value;
     const int pend = int32_t(f[3]);
     if (pend != 1 && pend != -1) return value;  // not the nightly step (a load, a menu): as it is
-    const int redress = InterlockedExchange(&g_redress[w], -1);
-    if (redress >= 0) {
-        if (value == redress) return value;  // the step we staged: the level is where it was, and she's dressed anew
-        // the game's own step came instead, counted from the level beside: counted from the true one
-        const int to = std::max(0, std::min(kVanillaMax, redress + pend));
-        if (!recPut(g_rec[w].S + 8, uint32_t(to))) return value;
-        value = to;
-    }
-    const int prev = redress >= 0 ? redress : value - pend, extra = g_st[w].extra;
+    const int prev = value - pend, extra = g_st[w].extra;
     HoldEv e{w, 0, prev, value, false};
     bool hold = false;
     if (pend == 1 && prev == kHigh) {
@@ -1436,9 +1278,6 @@ void liveTick(int who) {
             st.extra += e.delta;
             logf("%s: the game went %s -> %s at night: held at %s, extra %+d -> %d", whoName(e.who), kVanillaName[e.from],
                  kVanillaName[e.from + (e.delta >= 0 ? 1 : -1)], kVanillaName[e.to], e.delta, st.extra);
-            char b[64];
-            snprintf(b, sizeof b, "night: stage %s", e.delta > 0 ? "up" : e.delta < 0 ? "down" : "held (top)");
-            g_last = b;
         }
         st.vanilla = e.to;
         g_dirty = true;
@@ -1474,11 +1313,9 @@ void liveTick(int who) {
             continue;
         }
         State& st = g_st[w];
-        if (const int re = g_redress[w]; re >= 0 && f[3] == 0) {  // the night dropped our step: the level back where it was
-            InterlockedExchange(&g_redress[w], -1);
-            if (int(f[2]) != re && recPut(g_rec[w].S + 8, uint32_t(re))) recPut(g_rec[w].S + 4, f[5] * 4 + uint32_t(re)), f[2] = uint32_t(re);
-        }
         const int lv = levelOf(f);
+        if (f[3] != 0 && !g_convert[w] && f[1] < 16 && recPut(g_rec[w].S + 12, 0) && recPut(g_rec[w].S + 8, uint32_t(lv)) && recPut(g_rec[w].S + 4, f[5] * 4 + uint32_t(lv)))
+            logf("%s: a step left waiting in the save taken back (level %s)", whoName(w), kVanillaName[lv]), f[3] = 0, f[2] = uint32_t(lv);
         if (st.vanilla != lv) {
             logf("%s: the game's fat level is %s (was %s here)", whoName(w), kVanillaName[lv], st.vanilla < 0 ? "?" : kVanillaName[st.vanilla]);
             st.vanilla = lv;
@@ -1505,7 +1342,7 @@ void txtLive(void*, char* o, uint32_t n) {
         t += whoName(w);
         if (g_rec[w].S && recOk(w, f)) {
             const int p = int32_t(f[3]);
-            t += std::string(": ") + kVanillaName[levelOf(f)] + (g_redress[w] >= 0 || p > 0 ? " (new look tonight)" : p < 0 ? " (-1 tonight)" : "");
+            t += std::string(": ") + kVanillaName[levelOf(f)] + (p > 0 ? " (+1 tonight)" : p < 0 ? " (-1 tonight)" : "");
         } else {
             t += g_findBusy ? ": looking" : ": not found";
         }
@@ -1570,9 +1407,6 @@ void drainAttr() {
         State& st = g_st[owner];
         if (st.vanilla == r.value) continue;
         logf("%s: the game reports fat level %s (was %s here)", whoName(owner), kVanillaName[r.value], st.vanilla < 0 ? "?" : kVanillaName[st.vanilla]);
-        char b[64];
-        snprintf(b, sizeof b, "game: fat %s", kVanillaName[r.value]);
-        g_last = b;
         st.vanilla = r.value;
         g_dirty = true;
     }
@@ -1813,7 +1647,6 @@ uint8_t g_setOrig[16];
 void __fastcall hookSet(uintptr_t store, uint64_t id, float v, uint64_t r9) {
     InHook in(g_inSet);
     float out = v;
-    if (!t_ours) kitsTick();
     if (!t_ours && kindOf(uint32_t(id)) >= 0) {
         bool sub = false;
         const SubTable* tb = g_sub[g_subCur & 1];
@@ -1926,6 +1759,15 @@ bool drainSetLog() {
         // only the look builder writes the game's own preset; other writers (the blend between two bodies, the reset to
         // 0) start from what is on the body, i.e. from our values
         if (h && r.sub && r.ret == g_base + kLookBuilderRet) {
+            auto o = h->own.find(r.id);
+            if (o == h->own.end() || std::fabs(o->second - r.v) > 1e-5f) {
+                h->own[r.id] = r.v;
+                if (h == &g_main) mainChanged = true;
+            }
+        }
+        // a muscle the preset hasn't got is only reset: that 0 is the game's own value. Taken from the body after a load, ours was
+        // on it already and was added twice.
+        if (h && r.sub && r.ret == g_base + kLookResetRet && kindOf(r.id) == K_MUSCLE) {
             auto o = h->own.find(r.id);
             if (o == h->own.end() || std::fabs(o->second - r.v) > 1e-5f) {
                 h->own[r.id] = r.v;
@@ -2606,10 +2448,15 @@ struct Swing {
     float dt = 0;
     bool on[2] = {};
     float x[2][3] = {}, v[2][3] = {}, off[2][3] = {};
+    int64_t hipLast = 0;
+    float hip[2] = {-90.f, -90.f};  // how far out each upper arm has to be to clear its hip, degrees (left, right), evened out
 };
-constexpr int kWobs = 160;
+constexpr int kWobs = 160, kHipPoints = 8;
 struct Wob { int bone = -1, parent = -1; float share = 0, mix = 0; Keep t; };
 struct SkelSet { float shoulder = 0, turn = 0, belly = 0, hz = 3, zeta = 0.3f; Swing* swing = nullptr; int anchor[2] = {-1, -1}, above[2] = {-1, -1}, nw = 0; Wob w[kWobs];
+    float gap = kNoGap;  // arms off the hips (metres); the bones for it, each side: upper arm, forearm, hand, clavicle; the hip's points and how far out of them it goes
+    struct Side { int arm[4] = {-1, -1, -1, -1}, point[kHipPoints] = {}, np = 0; float more[kHipPoints] = {}; } hips[2];
+   
     uintptr_t skel = 0; uint64_t sig = 0; uint32_t count = 0; int n = 0; Ent e[kEnts]; };
 struct Set { bool wide = false; int ns = 0; SkelSet s[kSkels]; };
 constexpr float kShrinkMost = 0.1f;        // nor one of the belly's skin further in
@@ -2657,6 +2504,14 @@ bool putFrame(uintptr_t frame, uintptr_t map, int bone, const float* was, const 
     return true;
 }
 
+// A rotation of ours carries a mark in its floats' lowest bits: frames are copied on, and what is done needn't be done again in each copy.
+// (What the game takes back as its own pose loses it.)
+constexpr uint32_t kMark[3] = {0xA5, 0x5A, 0x3C};
+bool marked(const float* v) {
+    uint32_t b[3];
+    memcpy(b, v, 12);
+    return (b[0] & 0xFF) == kMark[0] && (b[1] & 0xFF) == kMark[1] && (b[2] & 0xFF) == kMark[2];
+}
 // Arms Out: a hanging arm turned away from the body, in the clavicle's space, the same for both characters: x out along the
 // shoulders, z down (left; up on the right), y back. Nothing in the game does that for a fat body (the same angle on Lucia from Low to our
 // Max). Not so many degrees more but never closer than an angle: the game at times takes the pose it was given back as its own
@@ -2674,8 +2529,13 @@ bool unit(const float* q) {
     return n > 0.99f && n < 1.01f;  // (not a number: false)
 }
 std::atomic<int> g_turned{0};  // for the log
-bool turnOut(float* q, const float* f, float side, float turn) {
-    if (turn <= 0 || !unit(q) || !unit(f)) return false;
+// hip: how far out the arm has to be to clear the hip (degrees), reached kHipEase before it touches. A least angle as well, and nothing
+// added to it by nearness (0.24.0): given twice, that was 1.5 degrees more, and a frame now and then got it once. What makes the
+// push soft is that the angle is evened out over time (hipAngles).
+// A hand on the hip is meant to be there: the push goes as the elbow bends, sooner than Arms Out does.
+constexpr float kHipEase = 1.5f, kHipBend = 35.f, kHipNoBend = 65.f;
+bool turnOut(float* q, const float* f, float side, float turn, float hip) {
+    if ((turn <= 0 && hip <= -90.f) || !unit(q) || !unit(f) || marked(q)) return false;
     const float ex[3] = {1.f, 0.f, 0.f};
     float d[3];
     rotate(q, ex, d);
@@ -2684,19 +2544,24 @@ bool turnOut(float* q, const float* f, float side, float turn) {
     const float out = std::atan2(d[0], down) / kDeg, fwd = std::asin(std::min(1.f, std::fabs(d[1]))) / kDeg;
     const float bend = 2.f * std::acos(std::min(1.f, std::fabs(f[3]))) / kDeg;
     const float w = fade(fwd, 35.f, 75.f) * fade(bend, 45.f, 100.f);
-    const float least = kArmHangs + turn / kDeg - (1.f - w) * kArmFades;
-    if (!(w > 0) || !(out < least - 0.01f)) return false;
-    const float h = 0.5f * side * std::min(least - out, 60.f) * kDeg, sn = std::sin(h), cs = std::cos(h);
+    const float fades = (1.f - w) * kArmFades, least = std::max(out, turn > 0 && w > 0 ? kArmHangs + turn / kDeg - fades : -180.f);
+    const float to = hip > -90.f ? std::max(least, hip + kHipEase) : least;
+    if (!(out < to - 0.01f)) return false;
+    const float h = 0.5f * side * std::min(to - out, 60.f) * kDeg, sn = std::sin(h), cs = std::cos(h);
     const float r[4] = {cs * q[0] + sn * q[2], cs * q[1] + sn * q[3], cs * q[2] - sn * q[0], cs * q[3] - sn * q[1]};  // (0, sn, 0, cs) * q
     memcpy(q, r, 16);
+    uint32_t b[3];
+    memcpy(b, q, 12);
+    for (int a = 0; a < 3; ++a) b[a] = (b[a] & ~0xFFu) | kMark[a];
+    memcpy(q, b, 12);
     return true;
 }
 // The same in a frame, where it holds both rotations. lim: its size in bytes.
-bool turnFrame(uintptr_t frame, uintptr_t map, int bone, int fore, float side, float turn, size_t lim) {
+bool turnFrame(uintptr_t frame, uintptr_t map, int bone, int fore, float side, float turn, float hip, size_t lim) {
     if (bone < 0 || fore < 0) return false;
     const uint16_t a = reinterpret_cast<const uint16_t*>(map + size_t(bone) * 12)[1], b = reinterpret_cast<const uint16_t*>(map + size_t(fore) * 12)[1];
     if (((a | b) & 0x8000) || ((a | b) & 3) || size_t(a) * 4 + 16 > lim || size_t(b) * 4 + 16 > lim) return false;
-    return turnOut(reinterpret_cast<float*>(frame + size_t(a) * 4), reinterpret_cast<const float*>(frame + size_t(b) * 4), side, turn);
+    return turnOut(reinterpret_cast<float*>(frame + size_t(a) * 4), reinterpret_cast<const float*>(frame + size_t(b) * 4), side, turn, hip);
 }
 
 std::atomic<float> g_swung{0.f};  // the belly's furthest swing since the last log line (metres)
@@ -2747,6 +2612,58 @@ void swingStep(Swing& w, const float to[2][3], const bool has[2], float amount, 
     }
 }
 
+// How far out each upper arm has to be for the arm to clear its hip now, from the bones' places the routine has just made: in the
+// clavicle's space, from the shoulder, the angle to each point of the hip (with the gap) against the arm's own at the same
+// distance. The upper arm's angle itself doesn't come into it, so an arm already pushed gives the same.
+template <class At> void hipAngles(const SkelSet& k, const float* obj, At slotNow, Swing& w) {
+    const double now = clockNow(), gone = w.hipLast ? now - double(w.hipLast) * 1e-6 : 1;
+    if (gone >= 0 && gone < 0.002) return;
+    w.hipLast = int64_t(now * 1e6);
+    for (int s = 0; s < 2; ++s) {
+        const SkelSet::Side& h = k.hips[s];
+        const float g = s == 0 ? 1.f : -1.f;
+        float want = -90.f;
+        int at[4];
+        bool ok = true;
+        for (int i = 0; i < 4; ++i) at[i] = slotNow(h.arm[i]), ok = ok && at[i] >= 0;
+        if (ok) {
+            const float* S = obj + size_t(at[0]) * 12 + 4;
+            const float* c = obj + size_t(at[3]) * 12;
+            const float back[4] = {-c[0], -c[1], -c[2], c[3]};
+            auto seen = [&](int slot, float* v) { const float* p = obj + size_t(slot) * 12 + 4; const float d[3] = {p[0] - S[0], p[1] - S[1], p[2] - S[2]}; rotate(back, d, v); };
+            auto far_ = [](const float* v) { return std::sqrt(v[0] * v[0] + v[2] * v[2]); };
+            auto angle = [&](const float* v) { return std::atan2(v[0], g * v[2]) / kDeg; };
+            float E[3], H[3];
+            seen(at[1], E), seen(at[2], H);
+            const float e = far_(E), f = far_(H), up = angle(E);
+            for (int i = 0; i < h.np && f > e + 0.02f; ++i) {
+                const int slot = slotNow(h.point[i]);
+                if (slot < 0) continue;
+                float P[3];
+                seen(slot, P);
+                P[0] += h.more[i] + k.gap;
+                const float r = far_(P);
+                if (!std::isfinite(r) || r > f + 0.1f || r < 0.1f) continue;  // (below the fingers)
+                const float t = std::min(1.4f, std::max(0.f, (r - e) / (f - e)));
+                const float A[3] = {E[0] + (H[0] - E[0]) * t, 0, E[2] + (H[2] - E[2]) * t};
+                const float a = angle(P) - (angle(A) - up);
+                if (std::isfinite(a)) want = std::max(want, std::min(55.f, a));
+            }
+            // reaching forward or back, or bent (a hand on the hip): less, then nothing. Here, so that it's evened out as well.
+            const float lu = std::sqrt(E[0] * E[0] + E[1] * E[1] + E[2] * E[2]), D[3] = {H[0] - E[0], H[1] - E[1], H[2] - E[2]}, lf = std::sqrt(D[0] * D[0] + D[1] * D[1] + D[2] * D[2]);
+            if (lu > 0.05f && lf > 0.05f && want > -89.f) {
+                const float bend = std::acos(std::min(1.f, std::max(-1.f, (E[0] * D[0] + E[1] * D[1] + E[2] * D[2]) / (lu * lf)))) / kDeg, fwd = std::asin(std::min(1.f, std::fabs(E[1]) / lu)) / kDeg;
+                want = std::max(-89.f, want - (1.f - fade(fwd, 35.f, 75.f) * fade(bend, kHipBend, kHipNoBend)) * kArmFades);
+            }
+        }
+        // out at once when a hip comes, back more slowly
+        const float slow = want > w.hip[s] ? 0.08f : 0.16f;
+        if (gone > 0.25 || gone < 0) w.hip[s] = want;
+        else if (w.hip[s] < want - kArmFades) w.hip[s] = want - kArmFades;  // (from nowhere near: eased in from there)
+        else w.hip[s] += std::min(140.f * float(gone), std::max(-60.f * float(gone), (want - w.hip[s]) * (1.f - std::exp(-float(gone) / slow))));  // degrees a second at most
+    }
+}
+
 void pose(uintptr_t skel) {
     Set* S = g_live.load(std::memory_order_acquire);
     if (!S) return;
@@ -2773,6 +2690,8 @@ void pose(uintptr_t skel) {
     float most = 0, sunk = 0;
     uintptr_t frame = 0, map = 0;
     int asked = 0;  // the frame: 1 known, -1 not to be had
+    const bool hips = k->gap > kNoGap && k->swing;
+    if (hips) hipAngles(*k, reinterpret_cast<const float*>(buf + size_t(n + 1) * 48), slotNow, *k->swing);
     for (int i = 0; i < k->n; ++i) {
         Ent& e = k->e[i];
         const int slot = slotNow(e.bone);
@@ -2783,13 +2702,13 @@ void pose(uintptr_t skel) {
             // frame that still holds ours adds nothing. It goes into the frame too: clothes that are simulated (loose
             // sleeves) are worked out from copies of the frame, and stayed at the old width inside the arms.
             if (asked == 0) asked = jobFrame(skel, frame, map) ? 1 : -1;
-            if (k->turn > 0) {
+            if (k->turn > 0 || hips) {
                 const int fore = slotNow(e.fore);
                 if (fore >= 0) {
                     const float* f = reinterpret_cast<const float*>(buf + size_t(fore) * 48);
                     float q[4];
                     memcpy(q, d, 16);
-                    if (turnOut(d, f, e.side, k->turn)) {
+                    if (turnOut(d, f, e.side, k->turn, hips ? k->swing->hip[e.side > 0 ? 0 : 1] : -90.f)) {
                         wrote = true;
                         g_turned.fetch_add(1, std::memory_order_relaxed);
                         // the frame only where it holds what the routine has just read
@@ -2898,7 +2817,7 @@ void poseCb(uintptr_t skel) {
 }
 
 // Whose copies are ours: the owner of each bound skeleton's pose jobs, with the maps they use.
-struct Owner { uintptr_t owner = 0, skel = 0, map[4] = {}; int maps = 0, bone[2] = {-1, -1}, fore[2] = {-1, -1}; float rest[2][3] = {}, to[2][3] = {}, side[2] = {}, turn = 0; bool shared = false; };
+struct Owner { uintptr_t owner = 0, skel = 0, map[4] = {}; int maps = 0, bone[2] = {-1, -1}, fore[2] = {-1, -1}; float rest[2][3] = {}, to[2][3] = {}, side[2] = {}, turn = 0; const Swing* hips = nullptr; bool shared = false; };
 Owner g_own[kSkels];
 std::atomic_flag g_ownLock = ATOMIC_FLAG_INIT;
 struct OwnLock {
@@ -2932,7 +2851,7 @@ void poseJob(uintptr_t job) {
             if (o.owner == owner && !o.shared) o.shared = true, g_sharedOwner.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    if (k->shoulder == 0 && k->turn <= 0) return;
+    if (k->shoulder == 0 && k->turn <= 0 && k->gap == kNoGap) return;
     Owner* o = nullptr;
     for (Owner& x : g_own)
         if (x.skel == skel) o = &x;
@@ -2941,7 +2860,7 @@ void poseJob(uintptr_t job) {
     if (!o) o = &g_own[0], *o = Owner{};
     if (o->owner != owner) *o = Owner{}, o->owner = owner, o->skel = skel;
     int arms = 0;
-    o->turn = k->turn;
+    o->turn = k->turn, o->hips = k->gap > kNoGap ? k->swing : nullptr;
     for (int i = 0; i < k->n && arms < 2; ++i) {
         const Ent& e = k->e[i];
         if (!e.arm) continue;
@@ -2977,7 +2896,7 @@ bool putArms(uintptr_t frame, size_t lim, const Owner& o) {
         if (rest != 2 && moved != 2) continue;
         if (rest == 2) memcpy(f[0], o.to[0], 12), memcpy(f[1], o.to[1], 12);
         bool turned = false;
-        for (int s = 0; s < 2 && o.turn > 0; ++s) turned = turnFrame(frame, o.map[m], o.bone[s], o.fore[s], o.side[s], o.turn, lim) || turned;
+        for (int s = 0; s < 2 && (o.turn > 0 || o.hips); ++s) turned = turnFrame(frame, o.map[m], o.bone[s], o.fore[s], o.side[s], o.turn, o.hips ? o.hips->hip[o.side[s] > 0 ? 0 : 1] : -90.f, lim) || turned;
         return turned || rest == 2;
     }
     return false;
@@ -3030,6 +2949,14 @@ float stageArmsOut(int who, int stage) {
     if (who == LUCIA)
         return stage <= 7 ? lerp(0.f, g_luciaMed.armsOut, (stage - 3) / 4.f) : lerp(g_luciaMed.armsOut, g_luciaMax.armsOut, (stage - 7) / 6.f);
     return lerp(0.f, g_jasonMax.armsOut, std::min(1.f, (stage - 3) / 10.f));
+}
+// The gap a stage keeps between arms and hips (centimetres), kNoGap: none asked for.
+float stageHips(int who, int stage) {
+    if (stage <= kVanillaMax) return kNoGap;
+    if (who == JASON) return g_jasonMax.hipsGap;
+    const float a = g_luciaMed.hipsGap, b = g_luciaMax.hipsGap;
+    if (a == kNoGap || b == kNoGap) return stage <= 7 ? a : b;
+    return stage <= 7 ? a : lerp(a, b, (stage - 7) / 6.f);
 }
 // How a stage's belly swings: not at all up to the game's Max, then towards the shape files' like the body.
 BellyMove stageBelly(int who, int stage) {
@@ -3450,6 +3377,7 @@ void addShoulders(const Skel& s, SkelSet& k) {
 // game moves the same bones when he breathes (Spine1 and 0 all of it in front, about 0.7 beside, little at the sides); lower
 // down more than that, since a belly hangs there, and the skin below a top or a waistband mustn't come through.
 bool g_bellyOn = true;   // the menu's
+bool g_hipsOn = true;    // the menu's: arms off the hips
 Swing g_swings[kSkels];  // kept by skeleton while bound; only the tick gives them out
 struct WobBone { const char* name; float share, mix; };
 const WobBone kWobSkin[] = {{"BM_Stomach", 0.9f, 0.2f}, {"BM_Stomach_low", 1.f, 1.f}, {"BM_StomachUpper", 0.4f, 0.f}, {"BM_pelvisFront", 0.35f, 1.f},
@@ -3478,6 +3406,22 @@ Swing* swingOf(uintptr_t skel, const std::vector<uintptr_t>& bound) {
     }
     if (free) *free = Swing{}, free->skel = skel;
     return free;
+}
+// The hips' points: the clothes' outer bones at the pelvis and the thigh lie on the surface and take the shape along; the body's own hip
+// bone lies inside, 6.5 cm at Max, and does where nothing has those.
+void addHips(const Skel& s, SkelSet& k, float gap, int stage) {
+    k.gap = gap == kNoGap ? kNoGap : gap * 0.01f;
+    if (gap == kNoGap) return;
+    static const char* const kArm[2][4] = {{"skel_l_upperarm", "skel_l_forearm", "skel_l_hand", "skel_l_clavicle"}, {"skel_r_upperarm", "skel_r_forearm", "skel_r_hand", "skel_r_clavicle"}};
+    for (int i = 0; i < 2; ++i) {
+        SkelSet::Side& h = k.hips[i];
+        h = {};
+        for (int a = 0; a < 4; ++a) h.arm[a] = boneIndex(s.obj, kArm[i][a]);
+        auto add = [&](int bone, float more) { if (bone >= 0 && h.np < kHipPoints) h.point[h.np] = bone, h.more[h.np++] = more; };
+        add(boneIndex(s.obj, i ? "mh_r_hipside" : "mh_l_hipside"), 0.065f * std::min(1.f, std::max(0.f, (stage - 3) / 10.f)));
+        for (const char* n : {"gm_l01_c_pelvis_", "gm_u01_c_pelvis_"}) add(boneIndex(s.obj, (std::string(n) + (i ? "r" : "l")).c_str()), 0.f);
+        for (const char* n : {"gm_l01_", "gm_u01_"}) add(boneIndex(s.obj, (std::string(n) + (i ? "r" : "l") + "_thigh01_o").c_str()), 0.f);
+    }
 }
 void addBelly(const Skel& s, SkelSet& k, const BellyMove& m, Swing* swing) {
     k.nw = 0, k.belly = g_bellyOn ? m.swing * 0.01f : 0.f, k.swing = swing;
@@ -3598,8 +3542,9 @@ void tick(std::vector<Want> peds) {
             SkelSet& k = S->s[S->ns++];
             k.skel = s.obj, k.sig = s.sig, k.count = s.count, k.n = 0;
             k.shoulder = stageShoulder(pk.who, pk.stage) * 0.01f, k.turn = stageArmsOut(pk.who, pk.stage) * kDeg;
-            S->wide = S->wide || k.shoulder != 0 || k.turn > 0;
-            if (k.shoulder != 0 || k.turn > 0)
+            addHips(s, k, g_hipsOn ? stageHips(pk.who, pk.stage) : kNoGap, pk.stage);
+            S->wide = S->wide || k.shoulder != 0 || k.turn > 0 || k.gap > kNoGap;
+            if (k.shoulder != 0 || k.turn > 0 || k.gap > kNoGap)
                 for (const char* b : {"skel_l_upperarm", "skel_r_upperarm"}) {
                     const int bone = boneIndex(s.obj, b);
                     float r[12] = {};
@@ -3641,7 +3586,7 @@ void tick(std::vector<Want> peds) {
         if (stages[w] < 0) { g_said[w].clear(); continue; }
         const Dressed& d = dress[w];
         char line[640];
-        int at = snprintf(line, sizeof line, "%s stage %s: shoulder width %.2f cm, arms out %.1f deg, belly physics %.0f%%", whoName(w), kStageName[stages[w]], stageShoulder(w, stages[w]), stageArmsOut(w, stages[w]), g_bellyOn ? stageBelly(w, stages[w]).swing : 0.f);
+        int at = snprintf(line, sizeof line, "%s stage %s: shoulder width %.2f cm, arms out %.1f deg, hips gap %s, belly physics %.0f%%", whoName(w), kStageName[stages[w]], stageShoulder(w, stages[w]), stageArmsOut(w, stages[w]), !g_hipsOn || stageHips(w, stages[w]) == kNoGap ? "off" : std::to_string(stageHips(w, stages[w])).substr(0, 4).c_str(), g_bellyOn ? stageBelly(w, stages[w]).swing : 0.f);
         static const char* const kLayer[LAYERS] = {"top", "bottoms", "bra"};
         for (int l = 0; l < LAYERS; ++l)
             if (d.has[l] && at > 0 && at < int(sizeof line))
@@ -3674,64 +3619,6 @@ void tick(std::vector<Want> peds) {
     }
 }
 }  // namespace cfit
-
-// ---- the fuller face: what she wears against what the stage asks for ----
-// The kits' items by body type id (character_kits_streamed.#mt); one is worn like a garment, in the category kBodyCat.
-constexpr uint32_t kBodyCat = 0x1E047664u;
-const uint32_t kBodyItem[2][17] = {  // by body type id: muscle * 4 + fat (16: Lucia's own)
-    {0x3D95302Fu, 0xBE8672B5u, 0xAC77002Eu, 0xD88FE72Du, 0x154286CDu, 0xBE097CA3u, 0xBE097CA3u, 0xBE097CA3u, 0x8595C4C1u, 0xD6304F1Eu, 0xBE097CA3u, 0xBE097CA3u,
-     0x01B58F25u, 0xD6304F1Eu, 0xD6304F1Eu, 0xD6304F1Eu, 0},
-    {0x9D40F390u, 0x0493F95Du, 0x22A15897u, 0x29A6278Bu, 0xE3213548u, 0xD3DD051Du, 0xD3DD051Du, 0xD3DD051Du, 0x595DFCFCu, 0x7A9CF563u, 0xD3DD051Du, 0xD3DD051Du,
-     0x4F23A9D1u, 0x7A9CF563u, 0x7A9CF563u, 0x7A9CF563u, 0x4EEC8703u}};
-uint32_t bodyWorn(uintptr_t ped) {
-    for (const cfit::WornItem& i : cfit::wornBy(ped))
-        if (i.cat == kBodyCat) return i.item;
-    return 0;
-}
-// The script changes the kit only when the level changes in the night. If she wears the wrong one, the record is put a level
-// beside with a step back staged (as proven by hand): the night takes the step, the level is the same, the kit is put on.
-bool stageRedress(int w, const uint32_t* f, int level) {
-    const int from = level > 0 ? level - 1 : 1;
-    const uintptr_t S = g_rec[w].S;
-    InterlockedExchange(&g_redress[w], level);
-    return recPut(S + 4, f[5] * 4 + uint32_t(from)) && recPut(S + 8, uint32_t(from)) && recPut(S + 12, level > 0 ? 1u : 0xFFFFFFFFu);
-}
-void lookTick() {
-    static double at = 0;
-    static LONG seen = 0;
-    if (g_now < at) return;
-    at = g_now + 1.0;
-    for (int w = 0; w < 2; ++w) {
-        // (a preview isn't for the night)
-        const bool want = g_enabled && stageOf(w) >= g_faceFrom;
-        InterlockedExchange(&g_kitWant[w], want);
-        uint32_t f[6];
-        if (!recOk(w, f) || f[1] >= 16) continue;
-        const int level = levelOf(f);
-        const Entity pc = PERSCHAR::_CREATE_PERSISTENT_CHARACTER(charHashOf(w));
-        if (!pc.valid()) continue;
-        const Ped p = PERSCHAR::_GET_PERSCHAR_PED_INDEX(pc);
-        if (!p.valid() || !ENTITY::DOES_ENTITY_EXIST(p)) continue;
-        const uint32_t worn = bodyWorn(guardedResolve(p.a, p.b)), most = kBodyItem[w][3], own = kBodyItem[w][f[5] * 4 + level];
-        if (!worn) continue;
-        g_maxLook[w] = worn == most && own != most;
-        const bool right = want ? worn == most : worn != most || own == most;
-        const bool staged = int32_t(f[3]) != 0;
-        if (staged && g_redress[w] < 0 && f[2] != uint32_t(kVanillaMax)) InterlockedExchange(&g_redress[w], level);  // from a save
-        if (!right && !staged) {
-            if (stageRedress(w, f, level)) logf("%s: %s face asked for: she's dressed anew in the next night (level %s, body type %08X)", whoName(w), want ? "the fuller" : "the level's own", kVanillaName[level], worn);
-        } else if (right && g_redress[w] >= 0) {
-            InterlockedExchange(&g_redress[w], -1);
-            recPut(g_rec[w].S + 12, 0), recPut(g_rec[w].S + 8, uint32_t(level)), recPut(g_rec[w].S + 4, f[5] * 4 + uint32_t(level));
-            logf("%s: the face is right (body type %08X): nothing to change tonight", whoName(w), worn);
-        }
-    }
-    kitsTick(true);
-    if (seen != g_kitsSet) {
-        seen = g_kitsSet;
-        for (int w = 0; w < 2; ++w) logf("%s: the fitness levels name %s", whoName(w), g_kits[w].ours ? "the Max kit" : "their own kits");
-    }
-}
 
 // ---- the face's own shape, fatter by stage ----
 // A person's face is offsets on the shared head mesh (.#fid: 1, min xyz, scale xyz, 0, then 8 bytes a vertex), in a streamed
@@ -3960,7 +3847,6 @@ void remove() {
 }
 }  // namespace face
 
-bool copiesAsked();
 void clothesRows();
 bool g_hookTried = false, g_attrTried = false;
 DWORD g_tickThread = 0;  // the game's script thread
@@ -4043,7 +3929,6 @@ void tick(void*, double dt) {
         }
     }
 
-    lookTick();
     face::tick();
     if (!g_enabled) {
         cfit::tick({});
@@ -4064,7 +3949,6 @@ void tick(void*, double dt) {
     }
     g_otherBuild = false;
     scanTwins();
-    if (copiesAsked()) logCopies();
     for (auto& t : g_twins) {
         const uintptr_t ts = storeOf(t.ped);
         t.store = ts;
@@ -4136,7 +4020,6 @@ void txtSlot(void*, char* o, uint32_t n) {
     if (g_loadedSlot < 0) snprintf(o, n, "none loaded yet");
     else snprintf(o, n, "slot %d", g_loadedSlot);
 }
-void txtLast(void*, char* o, uint32_t n) { snprintf(o, n, "%s (fat index %.3f)", g_last.c_str(), fatIndex(fatOnly(g_main.own))); }
 
 void onGain(void*) {
     State& s = g_st[menuWho()];
@@ -4152,7 +4035,6 @@ void onResetExtra(void*) { g_st[menuWho()].extra = 0, g_dirty = true; }
 void onEnabled(void*, int32_t v) { g_enabled = v != 0; }
 void onNames(void*, int32_t v) { g_namesOn = v != 0; }
 void onPreview(void*, int32_t v) { g_preview = v != 0; }
-void onFace(void*, int32_t v) { g_faceFrom = std::max(0, std::min(kStages, v)); }
 void onFit(void*, int32_t v) { cfit::g_on = v != 0; }
 void txtFit(void*, char* o, uint32_t n) {
     if (!cfit::g_why.empty()) return (void)snprintf(o, n, "off: %s", cfit::g_why.c_str());
@@ -4163,6 +4045,9 @@ void txtFit(void*, char* o, uint32_t n) {
 }
 void onBelly(void*, int on) {
     if (cfit::g_bellyOn != (on != 0)) cfit::g_bellyOn = on != 0, ++cfit::g_version;
+}
+void onHips(void*, int on) {
+    if (cfit::g_hipsOn != (on != 0)) cfit::g_hipsOn = on != 0, ++cfit::g_version;
 }
 // The Clothes page: a name, a size and (not for the bra) a belly row per layer, for what is worn now.
 struct SlotRows { KeroItem head = 0, name = 0, size = 0, belly = 0, under = 0, chest = 0, butt = 0, hips = 0, love = 0, arms = 0; std::string shown; int version = -1; int visible = -1; };
@@ -4224,9 +4109,6 @@ void clothesRows() {
     if (seen != cfit::g_version) seen = cfit::g_version, saveAt = g_now + 2.0;
     if (cfit::g_fitsDirty && g_now >= saveAt) cfit::saveFits(), saveAt = g_now + 2.0;
 }
-bool g_logCopies = false;
-void onCopies(void*) { g_logCopies = true; }
-bool copiesAsked() { const bool a = g_logCopies; g_logCopies = false; return a; }
 void onPreviewStage(void*, int32_t v) { g_previewStage = std::max(0, std::min(kStages - 1, v)); }
 void onReload(void*) {
     loadShapes();
@@ -4261,8 +4143,6 @@ DWORD cleanUp() {
         for (auto& t : g_twins) restoreHold(t, storeOf(t.ped));
         for (auto& t : g_others) restoreHold(t, modelRecord(t.ped) == t.model ? storeOf(t.ped) : 0);
     }
-    g_kitWant[0] = g_kitWant[1] = 0;
-    kitsTick(true);
     if (g_gameState > 0 && !g_fault && GetCurrentThreadId() == g_tickThread) face::tick(true);
     face::remove();
     if (g_dirty) saveState();
@@ -4279,7 +4159,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "%s", WS_ID);
     snprintf(out->name, sizeof out->name, "Heavy Weight");
-    snprintf(out->version, sizeof out->version, "0.22.0");
+    snprintf(out->version, sizeof out->version, "0.25.0");
     return KEROSENE_OK;
 }
 
@@ -4311,13 +4191,11 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     const KeroItem cf = api->add_toggle(c, page, "Clothes Fit",
                                         "Clothes fitted per garment (Clothes page), shoulders and arms further out as the stage grows (the shape "
                                         "files' fit.shoulder_w, fit.arms_out). From Chubby 1 on.", 1, onFit, nullptr);
-    static const char* from[kStages + 1];
-    for (int i = 0; i < kStages; ++i) from[i] = kStageName[i];
-    from[kStages] = "Never";
-    const KeroItem ff = api->add_list(c, page, "Fuller Face From", "From this stage on she gets the game's Max look, the only one with a fuller face and a double chin. A change shows after the next sleep.", from, kStages + 1, g_faceFrom, onFace, nullptr);
     const KeroItem bp = api->add_toggle(c, page, "Belly Physics", "The belly swings as the body moves, and the clothes over it too: nothing at the game's own sizes, more with every stage (the shape files' "
                                         "physics.belly, belly_soft, belly_rest). Needs Clothes Fit on.", 1, onBelly, nullptr);
-    for (KeroItem i : {en, nm, cf, ff, bp}) api->item_set_saved(c, i, 1);
+    const KeroItem hp = api->add_toggle(c, page, "Arms Avoid Hips", "Each arm is pushed softly off its own hip when that swings into it; not when a hand rests on the hip. How close they may come: "
+                                        "the shape files' fit.hips_gap. Needs Clothes Fit on.", 1, onHips, nullptr);
+    for (KeroItem i : {en, nm, cf, bp, hp}) api->item_set_saved(c, i, 1);
     api->add_info(c, page, "Clothes Fit Now", "How far clothes are moved off the body now (the furthest point), and the shoulder width added.", txtFit, nullptr);
     const KeroMenu clothes = api->menu_create(c, "Heavy Weight Clothes");
     api->add_link(c, page, "Clothes Now Worn", "A size for each garment, remembered for it.", clothes);
@@ -4365,18 +4243,13 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     static const char* names[kStages];
     for (int i = 0; i < kStages; ++i) names[i] = kStageName[i];
     g_previewItem = api->add_list(c, tools, "Preview Stage", "The stage shown while Preview is on.", names, kStages, 0, onPreviewStage, nullptr);
-    api->add_info(c, tools, "Credits", "Body shaping: KLVS and Z-ROX, and the Modmee Character Editor by Modmee, by way of Kerosene's Body Shape (ACDevkit). "
-                                       "Text labels: VISE by letilav0. Script hook: ViceHook by 0x000NULL. Addon API: NaVAWU.",
-                  [](void*, char* o, uint32_t n) { snprintf(o, n, "KLVS and Z-ROX, Modmee, Kerosene"); }, nullptr);
     api->add_action(c, tools, "Reload Settings Files", "Reads garments.ini and the shape files (lucia_fat_medium.ini, lucia_fat_max.ini, jason_fat_max.ini) again.", onReload, nullptr);
-    api->add_action(c, tools, "Log Body Copies", "Writes every ped that could be this character's double (the wardrobe's) to ViceHook.log.", onCopies, nullptr);
-    api->add_info(c, tools, "Last Event", "What the mod saw last.", txtLast, nullptr);
 
     api->subscribe(c, KEROSENE_EVENT_EFFECTS_OFF, onEffectsOff, nullptr);
     api->register_tick(c, tick, nullptr);
     g_running = true;
     if (!hookSaves()) logf("save watch: CreateFileW import not found: stages are not kept per save");
-    logf("Heavy Weight 0.22.0 started (data: %s)", dir);
+    logf("Heavy Weight 0.25.0 started (data: %s)", dir);
     return KEROSENE_OK;
 }
 
