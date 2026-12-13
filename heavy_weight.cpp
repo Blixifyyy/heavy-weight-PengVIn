@@ -169,21 +169,45 @@ constexpr int NF = 3;
 constexpr float kFaceMost = 200.f;
 using Face = std::array<float, NF>;
 
-// A Kerosene Body Shape file for one character: the absolute control values it gives, and its deltas (abs - base).
+// A shape file (rows as in Kerosene's Body Shape files) for one character: the absolute control values it gives, and its deltas (abs - base).
 // Of Kerosene's Clothes Fit rows only fit.shoulder_w (centimetres) is used; clothes follow the body by themselves.
 // fit.arms_out (degrees) is ours: hanging arms held away from the body.
-// fit.hips_gap (centimetres, also below 0): arms pushed softly off the hips, this far at least.
+// fit.hips_gap (centimetres, -15 to 15): arms pushed softly off the hips, this far at least. fit.hips_gap_no_muscle: the same at
+// Muscle Low, where the game itself holds the arms further out; not given, fit.hips_gap goes for both.
 // stats.weight: pounds, for the pause menu's page.
 // physics.belly (percent), physics.belly_soft, physics.belly_rest (0-100): how the belly swings.
 constexpr float kShoulderMax = 10.f, kArmsOutMax = 30.f, kBellyMax = 150.f;
 constexpr float kNoGap = -1000.f;  // (not given: no push)
+// The body the files' percentages go on: Lucia's and Jason's own control values in the game (1.0.2.1). Up to 0.25.0 each file had them
+// as base.<id> rows; such a row still goes before these (Kerosene's Body Shape files have them).
+struct BaseRow { uint32_t id; float v; };
+const BaseRow kBaseJason[] = {
+    {0x083E8443u, 0.75f}, {0x0978BF99u, 0.0f}, {0x12B6DD5Fu, 0.0f}, {0x1D70BFC2u, 0.0f}, {0x2267FEEBu, 0.0f}, {0x334633C1u, 0.0f},
+    {0x33C4E1EAu, 0.4f}, {0x36C800C8u, 0.05f}, {0x37657A6Bu, 0.3f}, {0x377B0101u, 0.7f}, {0x3F088CD7u, 0.0f}, {0x47164EB7u, 0.0f},
+    {0x48F90678u, 0.0f}, {0x49C5AC98u, 0.0f}, {0x4C92B04Au, 0.0f}, {0x525A6395u, 0.0f}, {0x596B89F1u, 0.0f}, {0x5A502AE2u, 0.2f},
+    {0x5A7029E5u, 0.09f}, {0x6D8264CAu, 0.0f}, {0x722B3991u, 0.0f}, {0x74A5940Eu, 0.0f}, {0x7636CA63u, 0.14f}, {0x798AA11Fu, 0.0f},
+    {0x7E5F130Bu, 0.0f}, {0x860A629Au, 0.2f}, {0x97D111CFu, 0.6f}, {0x9B89A2B0u, 0.1f}, {0x9E37DC2Eu, 0.03f}, {0x9FFEC641u, 0.24f},
+    {0xA064C82Bu, 0.0f}, {0xA1AEDE2Au, 0.0f}, {0xA64A2B22u, 0.0f}, {0xA981E727u, 0.25f}, {0xAB82DA7Bu, 0.57f}, {0xB0C81E7Fu, 0.0f},
+    {0xB3925C52u, 0.0f}, {0xB3E7142Fu, 0.0f}, {0xB65F7951u, 0.0f}, {0xC0FD5915u, 0.86f}, {0xC7717EDFu, 0.0f}, {0xC8A41369u, 0.0f},
+    {0xE79422CFu, 0.26f}, {0xEE16A69Cu, 0.0f}, {0xEFC4DBFFu, 0.0f}, {0xEFC858C0u, 0.08f}, {0xF8CA1901u, 0.08f}, {0xF9BC636Eu, 0.0f},
+    {0xF9DC7B4Cu, 0.0f}, {0xFB039566u, 0.0f}, {0xFBC18785u, 0.0f}, {0xFC1AAED3u, 0.0f}};
+const BaseRow kBaseLucia[] = {
+    {0x083E8443u, 0.0f}, {0x0978BF99u, 0.55f}, {0x12B6DD5Fu, 0.13f}, {0x1D70BFC2u, 0.0f}, {0x2267FEEBu, 0.03f}, {0x334633C1u, 0.3f},
+    {0x33C4E1EAu, 0.0f}, {0x36C800C8u, 0.0f}, {0x37657A6Bu, 0.0f}, {0x377B0101u, 0.0f}, {0x3F088CD7u, 0.0f}, {0x47164EB7u, 0.0f},
+    {0x48F90678u, 0.0f}, {0x49C5AC98u, 0.0f}, {0x4C92B04Au, 0.35f}, {0x525A6395u, 0.55f}, {0x596B89F1u, 0.0f}, {0x5A502AE2u, 0.0f},
+    {0x5A7029E5u, 0.0f}, {0x6C83D62Bu, 0.0f}, {0x6D8264CAu, 0.25f}, {0x722B3991u, 0.25f}, {0x74A5940Eu, 0.0f}, {0x7636CA63u, 0.0f},
+    {0x798AA11Fu, 0.0f}, {0x7E5F130Bu, 0.25f}, {0x860A629Au, 0.0f}, {0x8A7D0C78u, 0.0f}, {0x97D111CFu, 0.0f}, {0x9B89A2B0u, 0.0f},
+    {0x9E37DC2Eu, 0.0f}, {0x9FFEC641u, 0.0f}, {0xA064C82Bu, 0.0f}, {0xA1AEDE2Au, 0.0f}, {0xA64A2B22u, 0.0f}, {0xA981E727u, 0.0f},
+    {0xAB82DA7Bu, 0.0f}, {0xB0C81E7Fu, 0.3f}, {0xB3925C52u, 0.0f}, {0xB3E7142Fu, 0.0f}, {0xB65F7951u, 0.6f}, {0xC8A41369u, 0.25f},
+    {0xE79422CFu, 0.0f}, {0xEE16A69Cu, 0.0f}, {0xEFC4DBFFu, 0.0f}, {0xEFC858C0u, 0.4f}, {0xF8CA1901u, 0.0f}, {0xF9BC636Eu, 0.0f},
+    {0xFB039566u, 0.0f}, {0xFBC18785u, 0.24f}, {0xFC1AAED3u, 0.0f}};
 struct BellyMove { float swing = 0, soft = 50.f, rest = 50.f; };
 struct ShapeFile {
     bool ok = false;
     Vec abs, delta;
     float shoulder = 0;  // shoulder width, centimetres
     float armsOut = 0;   // hanging arms turned out, degrees
-    float hipsGap = kNoGap;  // the arms are pushed off the hips: the gap kept, centimetres
+    float hipsGap[2] = {kNoGap, kNoGap};  // the arms are pushed off the hips: the gap kept, centimetres; at Muscle Low, above it
     BellyMove belly;
     float weight = 0;    // pounds; 0: not given
     Face face{};
@@ -198,7 +222,11 @@ ShapeFile loadShape(const std::string& file, const char* who) {
     }
     const std::string p = std::string(who) + ".";
     Vec base;
+    bool any = false;  // rows of this character's
+    if (!strcmp(who, "jason")) for (const BaseRow& b : kBaseJason) base[b.id] = b.v;
+    else for (const BaseRow& b : kBaseLucia) base[b.id] = b.v;
     for (auto& e : kv) {
+        any = any || e.first.compare(0, p.size(), p) == 0;
         if (e.first.compare(0, p.size() + 5, p + "base.") != 0) continue;
         const uint32_t id = uint32_t(strtoul(e.first.c_str() + p.size() + 5, nullptr, 16));
         const float v = strtof(e.second.c_str(), nullptr);
@@ -236,8 +264,12 @@ ShapeFile loadShape(const std::string& file, const char* who) {
         if (std::isfinite(v)) to = std::min(most, std::max(0.f, v));
     };
     row("stats.weight", s.weight, 2000.f);
-    if (auto it = kv.find(p + "fit.hips_gap"); it != kv.end())
-        if (const float v = strtof(it->second.c_str(), nullptr); std::isfinite(v)) s.hipsGap = std::min(15.f, std::max(-15.f, v));
+    auto gap = [&](const char* key, float none) {
+        auto it = kv.find(p + key);
+        const float v = it != kv.end() ? strtof(it->second.c_str(), nullptr) : NAN;
+        return std::isfinite(v) ? std::min(15.f, std::max(-15.f, v)) : none;
+    };
+    s.hipsGap[1] = gap("fit.hips_gap", kNoGap), s.hipsGap[0] = gap("fit.hips_gap_no_muscle", s.hipsGap[1]);
     row("physics.belly", s.belly.swing, kBellyMax), row("physics.belly_soft", s.belly.soft, 100.f), row("physics.belly_rest", s.belly.rest, 100.f);
     int faces = 0;
     for (auto& e : kv) {
@@ -250,7 +282,7 @@ ShapeFile loadShape(const std::string& file, const char* who) {
         s.face[i] = std::isfinite(v) ? std::min(kFaceMost, std::max(-kFaceMost, v)) : 0.f;
         faces += s.face[i] != 0;
     }
-    s.ok = !s.abs.empty();
+    s.ok = any;
     logf("shape file %s (%s): %d controls, shoulder width %.2f cm, arms out %.1f deg, belly physics %.0f%% (soft %.0f, rest %.0f), weight %.0f lb, %d face rows in use", file.c_str(), who, int(s.abs.size()), s.shoulder, s.armsOut, s.belly.swing, s.belly.soft, s.belly.rest, s.weight, faces);
     return s;
 }
@@ -270,6 +302,7 @@ void loadShapes() {
 struct State {
     int vanilla = -1;   // the game's own fat level now: 0..3, -1 not known yet
     int extra = 0;      // stages above (or below) the vanilla level
+    int muscle = 0;     // the game's muscle level: 0 Low .. 3 Max, as last read
     Vec ref[4];         // the game's own fat controls at each vanilla level, as seen
 };
 State g_st[2];
@@ -289,7 +322,7 @@ void saveState() {
     f << hint;
     for (int w = 0; w < 2; ++w) {
         const State& s = g_st[w];
-        f << whoKey(w) << ".vanilla=" << s.vanilla << "\n" << whoKey(w) << ".extra=" << s.extra << "\n";
+        f << whoKey(w) << ".vanilla=" << s.vanilla << "\n" << whoKey(w) << ".extra=" << s.extra << "\n" << whoKey(w) << ".muscle=" << s.muscle << "\n";
     }
     g_dirty = false;
 }
@@ -330,6 +363,7 @@ void loadState() {
         const std::string p = whoKey(w);
         if (kv.count(p + ".vanilla")) s.vanilla = std::max(-1, std::min(3, atoi(kv[p + ".vanilla"].c_str())));
         if (kv.count(p + ".extra")) s.extra = std::max(-3, std::min(kStages - 1, atoi(kv[p + ".extra"].c_str())));
+        if (kv.count(p + ".muscle")) s.muscle = std::max(0, std::min(4, atoi(kv[p + ".muscle"].c_str())));
         for (int r = 0; r < 4; ++r)
             for (const RefRow& row : kRefs) s.ref[r][row.id] = row.at[w][r];
     }
@@ -1314,6 +1348,10 @@ void liveTick(int who) {
         }
         State& st = g_st[w];
         const int lv = levelOf(f);
+        if (st.muscle != int(f[5])) {
+            logf("%s: muscle level %d (was %d here)", whoName(w), int(f[5]), st.muscle);
+            st.muscle = int(f[5]), g_dirty = true;
+        }
         if (f[3] != 0 && !g_convert[w] && f[1] < 16 && recPut(g_rec[w].S + 12, 0) && recPut(g_rec[w].S + 8, uint32_t(lv)) && recPut(g_rec[w].S + 4, f[5] * 4 + uint32_t(lv)))
             logf("%s: a step left waiting in the save taken back (level %s)", whoName(w), kVanillaName[lv]), f[3] = 0, f[2] = uint32_t(lv);
         if (st.vanilla != lv) {
@@ -2953,8 +2991,9 @@ float stageArmsOut(int who, int stage) {
 // The gap a stage keeps between arms and hips (centimetres), kNoGap: none asked for.
 float stageHips(int who, int stage) {
     if (stage <= kVanillaMax) return kNoGap;
-    if (who == JASON) return g_jasonMax.hipsGap;
-    const float a = g_luciaMed.hipsGap, b = g_luciaMax.hipsGap;
+    const int m = g_st[who].muscle > 0;
+    if (who == JASON) return g_jasonMax.hipsGap[m];
+    const float a = g_luciaMed.hipsGap[m], b = g_luciaMax.hipsGap[m];
     if (a == kNoGap || b == kNoGap) return stage <= 7 ? a : b;
     return stage <= 7 ? a : lerp(a, b, (stage - 7) / 6.f);
 }
@@ -4159,7 +4198,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "%s", WS_ID);
     snprintf(out->name, sizeof out->name, "Heavy Weight");
-    snprintf(out->version, sizeof out->version, "0.25.0");
+    snprintf(out->version, sizeof out->version, "0.25.1");
     return KEROSENE_OK;
 }
 
@@ -4249,7 +4288,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     api->register_tick(c, tick, nullptr);
     g_running = true;
     if (!hookSaves()) logf("save watch: CreateFileW import not found: stages are not kept per save");
-    logf("Heavy Weight 0.25.0 started (data: %s)", dir);
+    logf("Heavy Weight 0.25.1 started (data: %s)", dir);
     return KEROSENE_OK;
 }
 

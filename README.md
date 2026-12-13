@@ -43,7 +43,7 @@ what it was, so your saves go on working without the addon.
 
 The files in `mods\Kerosene\addons\heavy-weight` can be edited while the game runs; then Tools > Reload Settings Files.
 - lucia_fat_medium.ini (her Chubby 4), lucia_fat_max.ini, jason_fat_max.ini: the bodies at those stages; the stages between are blended.
-  body.* percent, face.* percent, fit.arms_out degrees, fit.hips_gap cm, fit.shoulder_w cm, physics.belly* percent, stats.weight pounds.
+  body.* percent, face.* percent, fit.arms_out degrees, fit.hips_gap and fit.hips_gap_no_muscle cm, fit.shoulder_w cm, physics.belly* percent, stats.weight pounds.
 - garments.ini: clothes, made on the addon's Clothes page.
 
 ## How it works
