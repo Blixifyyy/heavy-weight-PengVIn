@@ -14,7 +14,8 @@ Eat too much and sleep, and they go on gaining; train and eat less, and they los
 ## What it does
 
 - Body, face and clothes follow the stage, for the one you play, the companion, the wardrobe and the pause menu.
-- Belly physics, arms that keep clear of wide hips, and fit settings for each garment.
+- A body editor in the menu, with ready-made bodies: Apple, Hourglass and Pear for Lucia, one for Jason.
+- Belly physics, arms that rest against the hips instead of going through them, and fit settings for each garment.
 - Muscle shows on top of the fat, as the game has it for your level.
 - The Fitness app and the pause menu show the stage's name; the pause menu shows a weight to match.
 - Stages are kept per save slot.
@@ -34,6 +35,19 @@ Eat too much and sleep, and they go on gaining; train and eat less, and they los
 
 Don't use Kerosene's own Wardrobe > Body Shape for Jason and Lucia at the same time: both want to shape the same body.
 
+### Updating from 0.25
+
+Lucia and Jason keep the bodies from the old lucia_fat_max.ini and jason_fat_max.ini as long as those files are there. For the new ones, use
+Body Shapes > Load a Default, or delete the old files. lucia_fat_medium.ini is no longer used.
+
+## Body Shapes
+
+Addons > Heavy Weight > Body Shapes sets the body at Max for the character you play: chest, belly, hips, butt, legs, arms, back, neck and face,
+how the arms hang, how the belly swings, and the weight the pause menu shows. The stages below grow evenly towards it.
+
+- While you are on the page, the character has that body, so you see every change at once. Going back saves it.
+- Load a Default starts from a ready-made body. Undo Changes takes back everything since you opened the page.
+
 ## Remove
 
 Delete HeavyWeight.asi and the folder `mods\Kerosene\addons\heavy-weight`. The game's own level is never set above
@@ -42,8 +56,10 @@ what it was, so your saves go on working without the addon.
 ## Make it yours
 
 The files in `mods\Kerosene\addons\heavy-weight` can be edited while the game runs; then Tools > Reload Settings Files.
-- lucia_fat_medium.ini (her Chubby 4), lucia_fat_max.ini, jason_fat_max.ini: the bodies at those stages; the stages between are blended.
-  body.* percent, face.* percent, fit.arms_out degrees, fit.hips_gap and fit.hips_gap_no_muscle cm, fit.shoulder_w cm, physics.belly* percent, stats.weight pounds.
+- `presets`: your own bodies at Max, written by Body Shapes. Delete one to go back to the default body.
+- `defaults`: the ready-made bodies. Lucia starts as lucia_apple.ini, Jason as jason_default.ini. A file of your own here, such as lucia_very_round.ini,
+  shows up under Load a Default as "Very Round".
+  body.* percent, face.* percent, fit.arms_out degrees, fit.arm_gap and fit.arm_gap_no_muscle cm, fit.shoulder_w cm, physics.belly* percent, stats.weight pounds.
 - garments.ini: clothes, made on the addon's Clothes page.
 
 ## How it works
@@ -61,8 +77,7 @@ The addon listens in on that:
 - A night of losing takes our stages off first, one at a time. When none are left, the game's own loss happens.
 
 The body itself is a set of named controls (belly fat, hip width, calf muscle..), each a number. Whenever the game writes its own body, the addon puts the
-stage's numbers in their place. Those come from the files in `settings`: the game's Max is the start, each file is a point further on, and the stages between are
-blended. Fat and shape are replaced, muscle is added to what the game has for your muscle level. The wardrobe's and the pause menu's copies of a
+stage's numbers in their place. The game's own Max is the start and the body from Body Shapes (or the default one) is the end; the stages between are blended evenly. Fat and shape are replaced, muscle is added to what the game has for your muscle level. The wardrobe's and the pause menu's copies of a
 character are found and shaped the same way.
 
 ### The face
@@ -80,8 +95,9 @@ clothes takes the same, fading out towards the chest, sides and thighs. It grows
 
 ### Arms and hips
 
-In every frame, and for each arm by itself, the addon works out the angle at which that arm would just clear its own hip, seen from the shoulder. If the arm hangs
-closer than that, it is turned out to there; a hip that swings away lets it come back. The angle is evened out over about a tenth of a second, so it looks like a soft push.
+The addon knows where the skin of the hips, butt and thighs is: 72 points on each side, in rings from just above the hip to mid-thigh, each carried by the same bones
+as the skin. So they follow both the body's shape and its movement. In every frame, and for each arm by itself, it works out the angle at which the forearm and hand would
+just touch that surface. If the arm hangs closer than that, it is turned out to there; a hip that swings away lets it come back. `fit.arm_gap` leaves more room, or less. The angle is evened out over about a tenth of a second, so it looks like a soft push.
 The more the elbow is bent, or the arm reaches forward or back, the less it does: a hand on the hip stays there. `fit.arms_out` sets a least angle besides.
 
 ## Problems
