@@ -29,7 +29,10 @@ Eat too much and sleep, and they go on gaining; train and eat less, and they los
 ## Install
 
 1. Close the game. Back up your saves.
-2. Download the zip from Releases and copy its "mods" folder over the one that has Kerosene.asi in it.
+2. Download the zip from Releases and copy what is in its "mods" folder into your own "mods" folder, the one that has Kerosene.asi in it.
+
+   ![Copy the Kerosene folder and HeavyWeight.asi from the zip into your mods folder](screenshots/install.png)
+
 3. Start the game, open Kerosene's menu: Addons > Heavy Weight.
    Belly Physics, Arms Avoid Hips, Clothes Fit and the stage names can be switched off there.
 
