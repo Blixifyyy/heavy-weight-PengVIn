@@ -825,7 +825,8 @@ void classify(int who) {
 //  Saves: which slot the game loads and writes (seen from the layer opening the save files)
 // ============================================================================================
 // Under larp / Vodka a save slot is a folder ...\saves\...\SARC000N~<hash>\v<version>\ with blob "0" (the save) and
-// "1" (its header, read for the load menu). Reading blob 0 is a load; creating a file in the folder is a save.
+// "1" (its header, read for the load menu). Reading blob 0 is a load; creating a file in the folder is a save. Opened without
+// the right to read it, blob 0 is only looked up for its size: Vodka does that to every slot whenever the saves are listed.
 // vodka.exe opens them with kernel32 CreateFileW, so its import of it is pointed here.
 using CreateFileWFn = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
 CreateFileWFn g_realCreateFileW = nullptr;
@@ -833,7 +834,7 @@ std::vector<void**> g_patched;
 volatile LONG g_inHook = 0;
 CRITICAL_SECTION g_evLock;
 bool g_evLockInit = false;
-struct SaveEvent { bool load; int slot; };
+struct SaveEvent { bool load; int slot; ULONGLONG t; };  // t: the real time, as the ticks stop in the pause menu
 std::vector<SaveEvent> g_events;
 
 int slotOf(const wchar_t* path) {
@@ -857,10 +858,12 @@ void noteFile(const wchar_t* path, DWORD access, DWORD disp) {
     if (leaf2 > leaf) leaf = leaf2;
     leaf = leaf ? leaf + 1 : path;
     const bool writing = (access & GENERIC_WRITE) || disp == CREATE_ALWAYS || disp == CREATE_NEW;
-    const bool load = !writing && wcscmp(leaf, L"0") == 0;
+    const bool reading = (access & (GENERIC_READ | GENERIC_ALL | FILE_READ_DATA)) != 0;
+    const bool load = !writing && reading && wcscmp(leaf, L"0") == 0;
     if (!writing && !load) return;
     EnterCriticalSection(&g_evLock);
-    if (g_events.size() < 64) g_events.push_back({load, slot});
+    if (g_events.size() >= 64) g_events.erase(g_events.begin());  // (the last ones count)
+    g_events.push_back({load, slot, GetTickCount64()});
     LeaveCriticalSection(&g_evLock);
 }
 HANDLE WINAPI hookCreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
@@ -875,6 +878,7 @@ HANDLE WINAPI hookCreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURIT
     return h;
 }
 bool hookSaves() {
+    if (!g_patched.empty()) return true;  // since the module was loaded
     if (!g_evLockInit) InitializeCriticalSection(&g_evLock), g_evLockInit = true;
     const HMODULE exe = GetModuleHandleW(nullptr);
     void* k32 = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "CreateFileW"));
@@ -896,7 +900,6 @@ bool hookSaves() {
             VirtualProtect(t, sizeof(void*), old, &old);
             g_patched.push_back(t);
         }
-    logf("save watch: %d import(s) of CreateFileW in the layer hooked", int(g_patched.size()));
     return !g_patched.empty();
 }
 void unhookSaves() {
@@ -932,13 +935,17 @@ void saveSlots() {
     for (int w = 0; w < 2; ++w)
         for (auto& s : g_slot[w]) f << s.first << "." << whoKey(w) << "=" << s.second.first << "," << s.second.second << "\n";
 }
-// A load is told apart from the load menu: the menu reads every slot's save at once, a load reads one slot's, and
-// only a load rebuilds the played ped afterwards. So one slot read alone becomes a candidate, applied when the
-// played ped changes within two minutes.
+// A load is told apart from the load menu: the menu may read every slot's save at once, a load reads one slot's, and only
+// a load rebuilds the played ped afterwards. So one slot read alone becomes a candidate, applied when the played ped changes
+// within two minutes. Both can have happened before the first tick that hears of them, so they go by the real time.
 std::set<int> g_burst;
-double g_burstAt = -100;
+ULONGLONG g_burstLast = 0;
 int g_candidate = -1;
-double g_candidateAt = -1000;
+ULONGLONG g_candidateT = 0;
+ULONGLONG g_pedChangeT = 0;   // when the played ped last changed, or first came
+bool g_firstPedSeen = false;
+std::set<int> g_heldSaves;    // written while a candidate waited: whose stages they get is known once it is decided
+constexpr ULONGLONG kAlone = 750, kConfirm = 120000;
 void applyLoad(int slot) {
     g_loadedSlot = slot;
     for (int w = 0; w < 2; ++w) {
@@ -956,10 +963,32 @@ void applyLoad(int slot) {
     logf("save slot %d loaded: Lucia vanilla %d extra %d, Jason vanilla %d extra %d", slot, g_st[LUCIA].vanilla,
          g_st[LUCIA].extra, g_st[JASON].vanilla, g_st[JASON].extra);
 }
-// Called when the played ped changed: a pending load is applied now.
-void loadConfirm() {
-    if (g_candidate >= 0 && g_now - g_candidateAt < 120.0) applyLoad(g_candidate);
+void keepStages(int slot) {
+    for (int w = 0; w < 2; ++w) g_slot[w][slot] = {g_st[w].vanilla, g_st[w].extra};
+    saveSlots();
+}
+void dropCandidate() {
     g_candidate = -1;
+    for (int slot : g_heldSaves) keepStages(slot);
+    g_heldSaves.clear();
+}
+// Called when the played ped changed: a pending load is applied now. first: the session's first one, however long it took to come.
+void loadConfirm(bool first = false) {
+    if (g_candidate >= 0 && (first || GetTickCount64() - g_candidateT < kConfirm)) applyLoad(g_candidate);
+    dropCandidate();
+}
+void pedChanged() {
+    const bool first = !g_firstPedSeen;
+    g_pedChangeT = GetTickCount64(), g_firstPedSeen = true;
+    loadConfirm(first);
+}
+void closeBurst() {
+    if (g_burst.size() == 1) {
+        g_candidate = *g_burst.begin(), g_candidateT = g_burstLast;
+        logf("save slot %d read alone: a load if the world reloads", g_candidate);
+        if (g_firstPedSeen && g_pedChangeT >= g_candidateT && g_pedChangeT - g_candidateT < kConfirm) loadConfirm();  // it has already
+    }
+    g_burst.clear();
 }
 void takeSaveEvents() {
     std::vector<SaveEvent> ev;
@@ -969,26 +998,22 @@ void takeSaveEvents() {
     static int lastSaved = -1;
     static double lastSavedAt = -100;
     for (const SaveEvent& e : ev) {
+        if (!g_burst.empty() && e.t - g_burstLast > kAlone) closeBurst();
         if (e.load) {
             g_burst.insert(e.slot);
-            g_burstAt = g_now;
+            g_burstLast = e.t;
         } else {
-            for (int w = 0; w < 2; ++w) g_slot[w][e.slot] = {g_st[w].vanilla, g_st[w].extra};
-            saveSlots();
-            if (e.slot != lastSaved || g_now - lastSavedAt > 5) {
-                logf("save slot %d written: stages kept with it", e.slot);
-            }
+            g_burst.erase(e.slot);  // (read for the writing)
+            if (g_candidate == e.slot && e.t - g_candidateT < 5000) dropCandidate();
+            if (g_candidate >= 0) g_heldSaves.insert(e.slot);
+            else keepStages(e.slot);
+            if (e.slot != lastSaved || g_now - lastSavedAt > 5) logf("save slot %d written: stages kept with it", e.slot);
             lastSaved = e.slot, lastSavedAt = g_now;
         }
     }
-    if (!g_burst.empty() && g_now - g_burstAt > 0.75) {
-        if (g_burst.size() == 1) {
-            g_candidate = *g_burst.begin();
-            g_candidateAt = g_now;
-            logf("save slot %d read alone: a load if the world reloads", g_candidate);
-        }
-        g_burst.clear();
-    }
+    const ULONGLONG t = GetTickCount64();
+    if (!g_burst.empty() && t - g_burstLast > kAlone) closeBurst();
+    if (g_candidate >= 0 && g_firstPedSeen && t - g_candidateT >= kConfirm) dropCandidate();  // the world didn't reload
 }
 
 // ============================================================================================
@@ -1108,14 +1133,14 @@ void scanTwins() {
 // For the log: every ped in the pool with body controls that could be a copy of the played one (Tools page).
 // ---- fitness record (the fitness script's per-character data) ------------------------------------
 // From the decrypted saves (ScriptSaveBlocks[15], 2026-12-10): per character {character hash, fat level, fat level,
-// 0, float progress, 0, 0, 0, 0, int, int, int, int 0-100, time, bool}. The script keeps it in memory; it is found by
+// 0, float progress, 0, 0, 0, 0, int, int, int, int (a meter), time, bool}. The script keeps it in memory; it is found by
 // the character hash followed by the level twice, in 8-byte slots (script values) or 4-byte fields.
 // a = S+4 (the body-type id; S+0 is the character hash), fat level at a+stride. live: a script object field points at
 // it (the character object's field 72 holds the record object; script 000069 class 1149 methods 10/11 read/write S+4).
 struct FitHit { uintptr_t a; int stride; uint32_t who; bool live = false; };
 std::vector<FitHit> g_fit;
 // Pattern (the save's field order, 4-byte fields as the live meal log uses): [level, level, 0, progress (float),
-// 0, 0, 0, 0, a, b, c, meter 0..100, time]; or the same in 8-byte slots. FitHit.a points at the first level.
+// 0, 0, 0, 0, a, b, c, meter, time]; or the same in 8-byte slots. FitHit.a points at the first level.
 uint32_t g_fitTimeLo = 1500000000u, g_fitTimeHi = 1700000000u;  // the record's time must fall here (set from the game clock)
 int g_fitWant = -1;                                              // the level the record must hold (-1: any)
 size_t scanFit(const uint32_t* p, size_t n, FitHit* out, size_t cap) {
@@ -1132,11 +1157,12 @@ size_t scanFit(const uint32_t* p, size_t n, FitHit* out, size_t cap) {
         for (size_t i = 1; i + 28 < n && k < cap; ++i) {
             // 4-byte fields after the character id: S+4 body-type id (muscle*4 + fat, 16+ enhanced), S+8 fat level,
             // S+12 pending change -1/0/+1, S+16 float, S+20 muscle level (script 000069 func_257bea), S+24..+32 counters (not
-            // always 0: Jason's +32 was 1, and his record was never found for it)
+            // always 0: Jason's +32 was 1, and his record was never found for it), S+44 a meter that goes past 100 with the muscle at its
+            // top (130 and 115 seen)
             const uint32_t id = p[i], F = p[i + 1], pend = p[i + 2], M = p[i + 4];
             if ((p[i - 1] == kLuciaHash || p[i - 1] == kJasonHash) && F <= 3 && M <= 4 && id <= 20 && (id == M * 4 + F || id >= 16) &&
                 (want < 0 || F == uint32_t(want)) && (pend == 0 || pend == 1 || pend == 0xFFFFFFFFu) && okFloat(p[i + 3]) &&
-                p[i + 5] < 100000 && p[i + 6] < 100000 && p[i + 7] < 1000 && p[i + 8] < 1000 && p[i + 9] < 1000 && p[i + 10] < 1000 && p[i + 11] <= 100 &&
+                p[i + 5] < 100000 && p[i + 6] < 100000 && p[i + 7] < 1000 && p[i + 8] < 1000 && p[i + 9] < 1000 && p[i + 10] < 1000 && p[i + 11] < 1000 &&
                 isTime(p[i + 12])) {
                 out[k++] = {uintptr_t(p + i), 4, p[i - 1]};
                 continue;
@@ -1145,7 +1171,7 @@ size_t scanFit(const uint32_t* p, size_t n, FitHit* out, size_t cap) {
             if (L > 3 || p[i + 1] != L || (want >= 0 && L != uint32_t(want))) continue;
             // 8-byte slots (not seen in game; kept off unless the id is there too)
             if (i >= 2 && (p[i - 2] == kLuciaHash || p[i - 2] == kJasonHash) && ((uintptr_t(p + i)) & 7) == 0 && p[i + 1] == 0 && p[i + 2] == L && p[i + 3] == 0 && p[i + 4] == 0 && p[i + 5] == 0 &&
-                okFloat(p[i + 6]) && p[i + 8] == 0 && p[i + 10] == 0 && p[i + 12] == 0 && p[i + 14] == 0 && p[i + 22] <= 100 && isTime(p[i + 24]))
+                okFloat(p[i + 6]) && p[i + 8] == 0 && p[i + 10] == 0 && p[i + 12] == 0 && p[i + 14] == 0 && p[i + 22] < 1000 && isTime(p[i + 24]))
                 out[k++] = {uintptr_t(p + i), 8, p[i - 2]};
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -4056,8 +4082,7 @@ void tick(void*, double dt) {
         if (g_main.ped && ped == g_main.ped) restoreHold(g_main, storeOf(g_main.ped));
         // a new played ped (after the world reloaded, the ped may be gone for a while in between)
         static uintptr_t lastPed = 0;
-        if (ped && lastPed && ped != lastPed) loadConfirm();
-        if (ped) lastPed = ped;
+        if (ped && ped != lastPed) pedChanged(), lastPed = ped;
         // the peds may live on as the other character (or come back as the played one) with our values on them
         for (auto* v : {&g_twins, &g_others}) {
             for (auto& t : *v) if (!t.written.empty()) g_parked.push_back(t);
@@ -4478,6 +4503,7 @@ DWORD cleanUp() {
     cfit::detach();
     liveStopFind();
     unhookSaves();
+    dropCandidate();
     unhookSetter();
     unhookAttrThunk();
     unhookMakeText();
@@ -4506,7 +4532,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "%s", WS_ID);
     snprintf(out->name, sizeof out->name, "Heavy Weight");
-    snprintf(out->version, sizeof out->version, "0.27.1");
+    snprintf(out->version, sizeof out->version, "0.27.2");
     return KEROSENE_OK;
 }
 
@@ -4594,8 +4620,10 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     api->subscribe(c, KEROSENE_EVENT_EFFECTS_OFF, onEffectsOff, nullptr);
     api->register_tick(c, tick, nullptr);
     g_running = true;
-    if (!hookSaves()) logf("save watch: CreateFileW import not found: stages are not kept per save");
-    logf("Heavy Weight 0.27.1 started (data: %s)", dir);
+    const bool early = !g_patched.empty();
+    if (hookSaves()) logf("save watch: %d import(s) of CreateFileW in the layer hooked%s", int(g_patched.size()), early ? " since the plugin was loaded" : "");
+    else logf("save watch: CreateFileW import not found: stages are not kept per save");
+    logf("Heavy Weight 0.27.2 started (data: %s)", dir);
     return KEROSENE_OK;
 }
 
@@ -4608,10 +4636,13 @@ KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
 // Insert: ViceHook frees the plugins without a word to Kerosene's addons (kerosene_addon_shutdown isn't called), so what
 // we put into the game is taken out here. Kerosene may be gone already: nothing of its API is used.
 BOOL APIENTRY DllMain(HMODULE, DWORD reason, LPVOID exiting) {
-    if (reason == DLL_PROCESS_DETACH && !exiting) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        hookSaves();  // "Continue" reads its save before Kerosene starts the addon
+    } else if (reason == DLL_PROCESS_DETACH && !exiting) {
         g_detaching = true;
         g_api = nullptr;
         cleanUp();
+        unhookSaves();  // (cleanUp does nothing if the addon was never started)
     }
     return TRUE;
 }
