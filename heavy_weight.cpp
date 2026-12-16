@@ -2694,7 +2694,13 @@ bool turnOut(float* q, const float* f, float side, float turn, float hip) {
     const float bend = 2.f * std::acos(std::min(1.f, std::fabs(f[3]))) / kDeg;
     const float w = fade(fwd, 35.f, 75.f) * fade(bend, 45.f, 100.f);
     const float fades = (1.f - w) * kArmFades, least = std::max(out, turn > 0 && w > 0 ? kArmHangs + turn / kDeg - fades : -180.f);
-    const float to = hip > -90.f ? std::max(least, hip + kHipEase) : least;
+    // The hip's angle is evened out over time and so lags behind the arm: raised to aim, the arm still got the push of the hanging
+    // one for most of a second (0.27.3, issue 3). Turned about the axis it now points along, that only twisted it, and the gun
+    // pointed at the ground. So it fades here as well, at once, by how far forward the arm points now (nothing pointing ahead),
+    // from later on than in hipAngles. Not backwards: an arm swinging back in a walk keeps all of it, for the butt. (An arm far from
+    // the hips altogether gets nothing at once anyway: hipAngles.)
+    const float wh = d[1] < 0 ? fade(fwd, 50.f, 80.f) : 1.f;  // (y is back)
+    const float to = hip > -90.f && wh > 0 ? std::max(least, hip + kHipEase - (1.f - wh) * kArmFades) : least;
     if (!(out < to - 0.01f)) return false;
     const float h = 0.5f * side * std::min(to - out, 60.f) * kDeg, sn = std::sin(h), cs = std::cos(h);
     const float r[4] = {cs * q[0] + sn * q[2], cs * q[1] + sn * q[3], cs * q[2] - sn * q[0], cs * q[3] - sn * q[1]};  // (0, sn, 0, cs) * q
@@ -2765,6 +2771,9 @@ void swingStep(Swing& w, const float to[2][3], const bool has[2], float amount, 
 // the clavicle's space, from the shoulder. The body's surface (kRing) is cut where the arm is, front to back, and the angle to the cut
 // compared with the arm's own at the same distance. The upper arm's angle itself doesn't come into it, so an arm already pushed gives the same.
 constexpr float kForeThick = 0.042f, kWristThick = 0.025f;  // half of the forearm below the elbow; half of the wrist, and of the hand (metres)
+// An arm whose elbow, forearm and hand are all this much further from hip, butt and thigh than the push would keep them (metres) is far
+// from them: as when aiming. Its push is dropped at once, not eased off, and nothing is done to it until it comes near again.
+constexpr float kHipFar = 0.12f;
 template <class At> void hipAngles(const SkelSet& k, const float* obj, At slotNow, Swing& w) {
     const double now = clockNow(), gone = w.hipLast ? now - double(w.hipLast) * 1e-6 : 1;
     if (gone >= 0 && gone < 0.002) return;
@@ -2773,6 +2782,7 @@ template <class At> void hipAngles(const SkelSet& k, const float* obj, At slotNo
         const SkelSet::Side& h = k.hips[s];
         const float g = s == 0 ? 1.f : -1.f;
         float want = -90.f;
+        bool away = false;
         int at[4], by[kRingBones];
         bool ok = h.ok && k.ring;
         for (int i = 0; i < 4 && ok; ++i) at[i] = slotNow(h.arm[i]), ok = at[i] >= 0;
@@ -2803,8 +2813,20 @@ template <class At> void hipAngles(const SkelSet& k, const float* obj, At slotNo
                 }
             const float up = angle(E), lu = std::sqrt(E[0] * E[0] + E[1] * E[1] + E[2] * E[2]), D[3] = {H[0] - E[0], H[1] - E[1], H[2] - E[2]}, lf = std::sqrt(D[0] * D[0] + D[1] * D[1] + D[2] * D[2]);
             const bool arm = lu > 0.05f && lf > 0.05f;
+            if (arm) {  // the nearest the elbow, the forearm and the hand come to the surface
+                float near2 = 1e9f;
+                for (int j = -1; j < 8; ++j) {
+                    const float t = j < 0 ? 0.f : 0.1f + j * 0.18f, A[3] = {E[0] + D[0] * t, E[1] + D[1] * t, E[2] + D[2] * t};
+                    for (int r = 0; r < kRings; ++r)
+                        for (int i = 0; i < kRingPoints; ++i) {
+                            const float* p = P[r][i];
+                            near2 = std::min(near2, (A[0] - p[0]) * (A[0] - p[0]) + (A[1] - p[1]) * (A[1] - p[1]) + (A[2] - p[2]) * (A[2] - p[2]));
+                        }
+                }
+                away = std::isfinite(near2) && std::sqrt(near2) > kForeThick + std::max(0.f, k.gap) + kHipFar;
+            }
             const float bend = arm ? std::acos(std::min(1.f, std::max(-1.f, (E[0] * D[0] + E[1] * D[1] + E[2] * D[2]) / (lu * lf)))) / kDeg : 0, fwd = arm ? std::asin(std::min(1.f, std::fabs(E[1]) / lu)) / kDeg : 0;
-            for (int j = 0; j < 8 && arm; ++j) {  // along the forearm and the hand, to the fingers
+            for (int j = 0; j < 8 && arm && !away; ++j) {  // along the forearm and the hand, to the fingers
                 const float t = 0.1f + j * 0.18f, A[3] = {E[0] + D[0] * t, E[1] + D[1] * t, E[2] + D[2] * t}, r = far_(A);
                 if (!(r > 0.1f)) continue;
                 const float own = angle(A) - up, thick = kForeThick + (kWristThick - kForeThick) * std::min(1.f, t);
@@ -2844,7 +2866,7 @@ template <class At> void hipAngles(const SkelSet& k, const float* obj, At slotNo
         }
         // out at once when a hip comes, back more slowly
         const float slow = want > w.hip[s] ? 0.08f : 0.16f;
-        if (gone > 0.25 || gone < 0) w.hip[s] = want;
+        if (away || gone > 0.25 || gone < 0) w.hip[s] = want;
         else if (w.hip[s] < want - kArmFades) w.hip[s] = want - kArmFades;  // (from nowhere near: eased in from there)
         else w.hip[s] += std::min(140.f * float(gone), std::max(-60.f * float(gone), (want - w.hip[s]) * (1.f - std::exp(-float(gone) / slow))));  // degrees a second at most
     }
@@ -4532,7 +4554,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "%s", WS_ID);
     snprintf(out->name, sizeof out->name, "Heavy Weight");
-    snprintf(out->version, sizeof out->version, "0.27.2");
+    snprintf(out->version, sizeof out->version, "0.27.3");
     return KEROSENE_OK;
 }
 
@@ -4623,7 +4645,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     const bool early = !g_patched.empty();
     if (hookSaves()) logf("save watch: %d import(s) of CreateFileW in the layer hooked%s", int(g_patched.size()), early ? " since the plugin was loaded" : "");
     else logf("save watch: CreateFileW import not found: stages are not kept per save");
-    logf("Heavy Weight 0.27.2 started (data: %s)", dir);
+    logf("Heavy Weight 0.27.3 started (data: %s)", dir);
     return KEROSENE_OK;
 }
 
