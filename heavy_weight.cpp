@@ -1134,14 +1134,23 @@ void scanTwins() {
         const bool byModel = model && m == model;
         if (!readDofs(storeOf(obj), body)) continue;
         const bool same = sameBody(g_main.own, body), ours = byModel && hasOurBody(body);
-        if (!byModel && !same) continue;
+        if (!byModel) {
+            // The same body on another model is somebody else (many people share a body's values): the played
+            // character's values, made for their model, crushed such a ped's torso into its legs. Left alone; once, in the log.
+            if (same) {
+                static std::set<uintptr_t> told;
+                if (told.size() < 64 && told.insert(obj).second)
+                    logf("ped %llX (pool slot %d) has %s's body values but another model: not a twin, left alone", (unsigned long long)obj, i, whoName(g_pedWho));
+            }
+            continue;
+        }
         Hold h;
         h.ped = obj;
         h.model = m;
         if (ours) h.own = g_main.own, h.written = g_main.written;
         g_twins.push_back(h);
-        logf("twin of %s found: ped %llX (pool slot %d, by %s; its body %s, fat index %.3f, the played ped's %.3f)", whoName(g_pedWho),
-             (unsigned long long)obj, i, byModel ? "model" : "body", ours ? "is ours already" : same ? "is the game's" : "differs",
+        logf("twin of %s found: ped %llX (pool slot %d, by model; its body %s, fat index %.3f, the played ped's %.3f)", whoName(g_pedWho),
+             (unsigned long long)obj, i, ours ? "is ours already" : same ? "is the game's" : "differs",
              fatIndex(fatOnly(body)), fatIndex(fatOnly(g_main.own)));
     }
     if (peds != g_poolSeen) g_poolSeen = peds;
