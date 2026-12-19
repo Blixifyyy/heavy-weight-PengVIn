@@ -1,7 +1,7 @@
 // Heavy Weight's own menu in the game, drawn on PengVIn's overlay (part of host.inc, namespace hwpv).
 //
 // Kerosene's menu, as the addon fills it (the rows of host.inc), page by page: the same pages, links and rows as on
-// Windows, while the game goes on behind it, so the body is seen as it changes. It opens with a hotkey (F6, or RB +
+// Windows, while the game goes on behind it, so the body is seen as it changes. It opens with a hotkey (F8, or RB +
 // d-pad right; PengVIn's Hotkeys tab changes them). On top: who is shaped and at what stage, always in view.
 //
 // Threads: keys and the pad come on PengVIn's input thread and are only queued here; the script thread's tick takes
@@ -10,6 +10,7 @@
 
 std::atomic<bool> g_open{false};
 pengvin_action_id_t g_openAction = 0;
+std::atomic<uint8_t> g_openKey{PENGVIN_VK_F8};  // the hotkey's key as PengVIn has it bound now (0: none)
 
 enum Cmd : uint8_t { C_TOGGLE, C_UP, C_DOWN, C_LEFT, C_RIGHT, C_BIG_LEFT, C_BIG_RIGHT, C_ENTER, C_BACK, C_PAGE_UP, C_PAGE_DOWN };
 struct Queued { Cmd cmd; bool pad; };
@@ -220,6 +221,11 @@ void apply(Cmd c) {
 
 // Each tick: the moves queued, then (after the addon's own tick) what is shown.
 void menuInput() {
+    static uint32_t beat = 0;
+    if (beat++ % 60 == 0 && g_openAction && g_host->size >= offsetof(pengvin_host_api_t, gpu_ext) && g_host->actions_ext.get_binding) {
+        pengvin_key_chord_t k{};
+        if (g_host->actions_ext.get_binding(g_host->actions_ext.ctx, g_openAction, &k, nullptr)) g_openKey = k.vk;
+    }
     std::vector<Queued> cmds;
     {
         std::lock_guard<std::mutex> l(g_cmdLock);
@@ -268,7 +274,24 @@ void menuLayout() {
 }
 
 // ---- input (PengVIn's input thread): only queued ----
-bool onKey(uintptr_t, uint8_t vk, bool down, uint16_t, uint8_t mods) {
+bool onKey(uintptr_t, uint8_t vk, bool down, uint16_t repeats, uint8_t mods) {
+    if (vk >= PENGVIN_VK_F1 && vk <= PENGVIN_VK_F12 && down && repeats == 0) {  // which function keys reach the mod at all: once each, in the log
+        static std::atomic<uint32_t> seen{0};
+        const uint32_t bit = 1u << (vk - PENGVIN_VK_F1);
+        if (!(seen.fetch_or(bit) & bit)) {
+            char b[120];
+            const uint8_t k = g_openKey.load(std::memory_order_relaxed);
+            if (k >= PENGVIN_VK_F1 && k <= PENGVIN_VK_F12) snprintf(b, sizeof b, "keys: F%d reached the mod (the menu's key is F%d)", vk - PENGVIN_VK_F1 + 1, k - PENGVIN_VK_F1 + 1);
+            else snprintf(b, sizeof b, "keys: F%d reached the mod (the menu's key is 0x%02X)", vk - PENGVIN_VK_F1 + 1, k);
+            hostLog(PENGVIN_LOG_INFO, b);
+        }
+    }
+    // The menu's key arrives here only when PengVIn's hotkey did not take it (it takes it before any mod): then this opens
+    // and closes the menu instead, whatever modifier is held.
+    if (vk == g_openKey.load(std::memory_order_relaxed) && vk != 0) {
+        if (down && repeats == 0) pushCmd(C_TOGGLE, false);
+        return true;
+    }
     if (!g_open.load(std::memory_order_relaxed)) return false;
     const bool big = (mods & PENGVIN_MOD_SHIFT) != 0;
     Cmd c;
@@ -387,10 +410,10 @@ void onOverlay(uintptr_t, const pengvin_overlay_t* o) {
         float w1 = 0, h1 = 0;
         o->measure(o->ctx, view(std::string("Hg")), 1.f, &w1, &h1);
         p.unit = h1 > 0 ? 1.2f / h1 : 1.f / 14.f;  // (16 below: a line of text 19 pixels high at 1080p)
-        static const float kAccent[4] = {0.91f, 0.45f, 0.20f, 1.f}, kHead[4] = {0.10f, 0.11f, 0.14f, 0.94f}, kBody[4] = {0.05f, 0.06f, 0.08f, 0.86f},
-                           kSel[4] = {0.91f, 0.45f, 0.20f, 0.26f}, kText[4] = {0.95f, 0.95f, 0.96f, 1.f}, kDim[4] = {0.64f, 0.66f, 0.70f, 1.f},
-                           kOn[4] = {0.45f, 0.86f, 0.52f, 1.f}, kCaps[4] = {0.91f, 0.62f, 0.45f, 1.f}, kTrack[4] = {1.f, 1.f, 1.f, 0.10f},
-                           kThumb[4] = {0.91f, 0.45f, 0.20f, 0.85f};
+        static const float kAccent[4] = {0.16f, 0.62f, 0.36f, 1.f}, kHead[4] = {0.10f, 0.11f, 0.14f, 0.94f}, kBody[4] = {0.05f, 0.06f, 0.08f, 0.86f},
+                           kSel[4] = {0.16f, 0.62f, 0.36f, 0.30f}, kText[4] = {0.95f, 0.95f, 0.96f, 1.f}, kDim[4] = {0.64f, 0.66f, 0.70f, 1.f},
+                           kOn[4] = {0.52f, 0.94f, 0.62f, 1.f}, kCaps[4] = {0.50f, 0.84f, 0.60f, 1.f}, kTrack[4] = {1.f, 1.f, 1.f, 0.10f},
+                           kThumb[4] = {0.16f, 0.62f, 0.36f, 0.90f};
         const float s = p.s, x = 36 * s, w = 470 * s, pad = 14 * s;
         float y = 80 * s;
         // the title

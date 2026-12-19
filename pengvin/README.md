@@ -17,7 +17,7 @@ This is the native PengVIn build. It runs on its own and doesn't need Kerosene.
 
 ## The menu
 
-Press **F6** in the game, or **RB + D-pad Right** on a controller. You can change both under Pause > Settings >
+Press **F8** in the game, or **RB + D-pad Right** on a controller. You can change both under Pause > Settings >
 PengVIn > Mods, in Heavy Weight's section.
 
 The menu opens at the left edge of the screen and the game keeps running behind it, so you see the body change as you
@@ -58,6 +58,8 @@ Fedora 39, Arch or newer).
 - **Your files:** settings, presets and bodies are in the mods folder's `.pengvin/data/heavy-weight/`.
 - **Faces:** the changed face is sent to the GPU through the game's own writeback, which PengVIn watches. If faces
   keep their normal shape, the log says why.
+- **The key does nothing:** pick another key for Open Heavy Weight Menu under Pause > Settings > PengVIn > Mods. The
+  log says which function keys reach the mod ("keys: F8 reached the mod"). A laptop may need Fn held for F8.
 - **Problems:** send `.pengvin/logs/heavy-weight.log` from the mods folder, and say which PengVIn version you use.
 
 ## Build

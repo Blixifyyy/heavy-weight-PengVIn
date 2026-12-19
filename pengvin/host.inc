@@ -722,13 +722,13 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(const p
                                    false, cbEdit, 0);
         if (g_editId) c.set_bool(c.ctx, g_editId, false);  // (each session starts with it off)
 
-        // The menu in the game: F6, or RB + d-pad right.
+        // The menu in the game: F8 (F6 is PengVIn's own start-screen shortcut), or RB + d-pad right.
         pengvin_action_desc_t a{};
         a.size = sizeof a;
         const std::string aid = "open_menu", alabel = "Open Heavy Weight Menu",
                           adesc = "Opens and closes Heavy Weight's menu in the game, beside the character, while the game goes on.";
         a.id = view(aid), a.label = view(alabel), a.description = view(adesc);
-        a.default_key = pengvin_key_chord_t{PENGVIN_VK_F6, 0};
+        a.default_key = pengvin_key_chord_t{PENGVIN_VK_F8, 0};
         a.default_pad = pengvin_pad_chord_t{PENGVIN_PAD_RIGHT_SHOULDER | PENGVIN_PAD_DPAD_RIGHT};
         a.consume = true;
         a.callback = onOpenAction;
@@ -748,7 +748,7 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(const p
         callbacks->on_key = onKey;
         callbacks->on_gamepad = onPad;
         callbacks->shutdown = onShutdown;
-        hostLog(PENGVIN_LOG_INFO, g_openAction ? "menu: F6 (or RB + d-pad right) opens Heavy Weight's menu in the game" : "menu: in PengVIn's settings only");
+        hostLog(PENGVIN_LOG_INFO, g_openAction ? "menu: F8 (or RB + d-pad right) opens Heavy Weight's menu in the game" : "menu: in PengVIn's settings only");
         return true;
     } catch (const std::exception& e) {
         hostLog(PENGVIN_LOG_ERROR, e.what());

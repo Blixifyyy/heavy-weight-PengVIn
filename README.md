@@ -33,7 +33,7 @@ Body Shapes > Load a Default, or delete the old files. lucia_fat_medium.ini is n
 
 ## Body Shapes
 
-Body Shapes, in Heavy Weight's menu (F6), sets the body at Max for the character you play: chest, belly, hips, butt, legs, arms, back, neck and face,
+Body Shapes, in Heavy Weight's menu (F8), sets the body at Max for the character you play: chest, belly, hips, butt, legs, arms, back, neck and face,
 how the arms hang, how the belly swings, and the weight the pause menu shows. The stages below grow evenly towards it.
 
 - While you are on the page, the character has that body, so you see every change at once. Going back saves it.
@@ -93,7 +93,7 @@ The more the elbow is bent, or the arm reaches forward or back, the less it does
 
 ## Install
 
-Heavy Weight is a native PengVIn mod with its own menu in the game (F6, or RB + D-pad Right). See
+Heavy Weight is a native PengVIn mod with its own menu in the game (F8, or RB + D-pad Right). See
 [pengvin/README.md](pengvin/README.md) for the install steps and the keys.
 
 ## Problems
