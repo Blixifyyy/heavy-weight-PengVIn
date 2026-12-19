@@ -22,6 +22,13 @@ mkdir -p "$OUT"
     -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,-z,defs -Wl,-z,noexecstack -Wl,--version-script=pengvin/exports.map -lpthread
 cp pengvin/mod.toml "$OUT/mod.toml"
 cp pengvin/README.md "$OUT/README.md"
+cp pengvin/icon.svg "$OUT/icon.svg"
+rm -rf "$OUT/images"
+mkdir -p "$OUT/images"
+# The Mods page shows these beside the README, in file-name order.
+cp screenshots/lucia-on-the-couch.jpg "$OUT/images/1-lucia-on-the-couch.jpg"
+cp screenshots/jason.jpg "$OUT/images/2-jason.jpg"
+cp screenshots/lucia-at-the-store.jpg "$OUT/images/3-lucia-at-the-store.jpg"
 rm -rf "$OUT/settings"
 cp -R settings "$OUT/settings"
 echo "Built $OUT (copy the heavy-weight folder into PengVIn's mods folder)"

@@ -93,8 +93,8 @@ The more the elbow is bent, or the arm reaches forward or back, the less it does
 
 ## Linux (PengVIn)
 
-PengVIn's own Kerosene does not load addons, so there is a native PengVIn mod. See [pengvin/README.md](pengvin/README.md)
-for install steps and how it differs from the Windows addon (faces keep their own shape). Build it with `./build.sh`.
+PengVIn's own Kerosene does not load addons, so there is a native PengVIn mod with its own menu in the game (F6, or
+RB + D-pad Right). See [pengvin/README.md](pengvin/README.md) for install steps and the keys. Build it with `./build.sh`.
 
 ## Problems
 

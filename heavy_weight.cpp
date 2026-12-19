@@ -4042,15 +4042,34 @@ void tick(std::vector<Want> peds) {
 namespace face {
 constexpr uint32_t kFill = 0x009B1CC0, kBehind = kFill + 8;
 const uint8_t kSig[16] = {0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x38, 0x01, 0x00, 0x00, 0x48, 0x89, 0x4C, 0x24, 0x70};  // four pushes; sub rsp,138h; mov [rsp+70h],rcx
+#ifndef PENGVIN_NATIVE
 struct Page { uint8_t code[64]; alignas(16) uint8_t owner[64], copy[64], buffer[64]; };
 Page* g_page = nullptr;
+#endif
 bool g_in = false;
+#ifdef PENGVIN_NATIVE
+// Under PengVIn a buffer the card holds a copy of is sent again when the game's own cache-line writeback, fn(address,
+// bytes) at game+4E4B670, is told its range: PengVIn's hook on that routine's first instruction stages the bytes for the
+// card's next submission. So the face is written, then that routine is called for it (a leaf: clwb by line, then ret).
+constexpr uint32_t kWriteback = 0x04E4B670;
+const uint8_t kWbTail[] = {0x48, 0x83, 0xE1, 0xC0, 0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00, 0x66, 0x0F, 0xAE, 0x31,
+                           0x48, 0x83, 0xC1, 0x40, 0x48, 0x39, 0xC1, 0x76, 0xF3, 0xC3};  // behind its first 5 bytes
 bool install() {
     if (g_in) return true;
-#ifdef PENGVIN_NATIVE
-    // The way a face buffer is sent to the card again is the Windows layer's own (Vodka): PengVIn has none to borrow.
-    return logf("face: not under PengVIn: faces keep their own shape"), false;
-#endif
+    static const uint8_t first[5] = {0x48, 0x8D, 0x44, 0x0A, 0xFF};  // lea rax,[rdx+rcx-1]: PengVIn's call over it, or not
+    uint8_t op = 0;
+    if (!rd(g_base + kWriteback, op) || !sigOk(kWriteback + 5, kWbTail, sizeof kWbTail) || (op != 0xE8 && !sigOk(kWriteback, first, 5)))
+        return logf("face: game+%X isn't the game's writeback as expected (1.0.2.1): faces keep their own shape", kWriteback), false;
+    g_in = true;
+    logf("face: buffers are sent again through the game's writeback%s", op == 0xE8 ? " (PengVIn's hook on it is in)" : " (no hook of PengVIn's on it: card memory may be off, the card reads the game's memory)");
+    return true;
+}
+void sendAgain(uintptr_t memory, uint32_t len) {
+    reinterpret_cast<void(__fastcall*)(uintptr_t, uint64_t)>(g_base + kWriteback)(memory, len);
+}
+#else
+bool install() {
+    if (g_in) return true;
     uint8_t first = 0;
     if (!rd(g_base + kFill, first) || first != 0xE9 || !sigOk(kBehind, kSig, sizeof kSig)) return logf("face: game+%X isn't as expected (the layer's detour, 1.0.2.1)", kFill), false;
     if (!g_page) g_page = static_cast<Page*>(VirtualAlloc(nullptr, sizeof(Page), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));  // (never freed)
@@ -4080,6 +4099,7 @@ void sendAgain(uintptr_t memory, uint32_t len) {
     memcpy(g_page->buffer + 8, &count, 4), memcpy(g_page->buffer + 0xC, &stride, 2), memcpy(g_page->buffer + 0x18, &memory, 8);
     reinterpret_cast<uint64_t(__fastcall*)(void*, uint64_t, uint64_t, uint64_t)>(g_base + kFill)(g_page->owner, 0, 0, 0);
 }
+#endif
 // faces.bin (research/face/pack.py, then strip.py): for Jason and Lucia, each at four levels of detail, how the game's own buffer is told (its
 // length, entries, first entry and a hash of header and entries) and for each vertex our three shapes at 100 %, in micrometres:
 // fat of the cheeks, the jaw and under the chin; which vertex is which in a buffer is known exactly (a mesh less the base
@@ -4261,6 +4281,10 @@ void tick(bool off = false) {
 }
 void remove() {
     if (!g_in) return;
+#ifdef PENGVIN_NATIVE
+    g_in = false;
+    return;
+#endif
     for (int i = 0; i < 200 && g_in; ++i) g_in = !patchQuiet(reinterpret_cast<uint8_t*>(g_base + kBehind), kSig, 16);
 }
 }  // namespace face
