@@ -1559,6 +1559,48 @@ volatile LONG g_attrHead = 0;
 LONG g_attrTail = 0;
 uint8_t g_attrOrig[16];
 volatile LONG g_inAttr = 0, g_inSet = 0;
+#ifdef PENGVIN_NATIVE
+// Under PengVIn the game's routines are entered through passThunk: GCC's code in a C detour was free to change argument
+// registers the C signature doesn't name (the fourth's xmm3, say) and stack arguments, and NPC bodies came out wrong even
+// with Heavy Weight's Enabled switch off. The thunk keeps every argument register and the stack as the game gave them,
+// asks a decider for the one value that may change, and jumps on into the routine.
+enum class Swap { Xmm2, R8d };
+uintptr_t passThunk(const void* decide, Swap swap, const uintptr_t* slot) {
+    uint8_t c[160], *p = c;
+    auto put = [&p](std::initializer_list<uint8_t> b) { for (uint8_t x : b) *p++ = x; };
+    auto imm = [&p](uint64_t v) { memcpy(p, &v, 8), p += 8; };
+    put({0x55, 0x48, 0x89, 0xE5, 0x48, 0x81, 0xEC, 0xA0, 0x00, 0x00, 0x00});      // push rbp; mov rbp,rsp; sub rsp,0A0h
+    put({0x48, 0x89, 0x4C, 0x24, 0x30, 0x48, 0x89, 0x54, 0x24, 0x38,               // rcx, rdx,
+         0x4C, 0x89, 0x44, 0x24, 0x40, 0x4C, 0x89, 0x4C, 0x24, 0x48,               // r8, r9,
+         0x0F, 0x11, 0x44, 0x24, 0x50, 0x0F, 0x11, 0x4C, 0x24, 0x60,               // xmm0, xmm1,
+         0x0F, 0x11, 0x54, 0x24, 0x70, 0x0F, 0x11, 0x9C, 0x24, 0x80, 0, 0, 0});    // xmm2, xmm3 kept
+    put({0x4C, 0x8B, 0x4D, 0x08});                                                 // mov r9,[rbp+8]: the caller's return address
+    put({0x48, 0xB8}), imm(uint64_t(reinterpret_cast<uintptr_t>(decide))), put({0xFF, 0xD0});  // decide(rcx, rdx, r8|xmm2, ret)
+    if (swap == Swap::Xmm2) put({0x0F, 0x28, 0xD0});                               // movaps xmm2,xmm0 (its float)
+    else put({0x41, 0x89, 0xC0});                                                  // mov r8d,eax (its int)
+    put({0x48, 0x8B, 0x4C, 0x24, 0x30, 0x48, 0x8B, 0x54, 0x24, 0x38});            // rcx, rdx back
+    if (swap == Swap::Xmm2) put({0x4C, 0x8B, 0x44, 0x24, 0x40});                   // r8 back
+    put({0x4C, 0x8B, 0x4C, 0x24, 0x48, 0x0F, 0x10, 0x44, 0x24, 0x50, 0x0F, 0x10, 0x4C, 0x24, 0x60});  // r9, xmm0, xmm1 back
+    if (swap == Swap::R8d) put({0x0F, 0x10, 0x54, 0x24, 0x70});                    // xmm2 back
+    put({0x0F, 0x10, 0x9C, 0x24, 0x80, 0, 0, 0});                                  // xmm3 back
+    put({0x48, 0x89, 0xEC, 0x5D});                                                 // mov rsp,rbp; pop rbp
+    put({0x48, 0xB8}), imm(uint64_t(reinterpret_cast<uintptr_t>(slot))), put({0xFF, 0x20});  // jmp [slot]: into the routine
+    return hw_pv_stub(c, size_t(p - c));
+}
+uintptr_t g_attrTo = 0;  // where the thunk goes on to: game+03336210
+int32_t __fastcall attrDecide(uint32_t ch, uint32_t attr, int32_t value, uintptr_t) {
+    try {
+        InHook in(g_inAttr);
+        if (attr == kFatLevelStat) {
+            value = holdReport(ch, value);
+            const LONG at = InterlockedIncrement(&g_attrHead) - 1;
+            if (at - g_attrTail < 64) g_attrRing[uint32_t(at) % 64] = {ch, value};
+        }
+    } catch (...) {
+    }
+    return value;
+}
+#endif
 void __fastcall hookAttr(uint32_t ch, uint32_t attr, int32_t value, uint64_t r9) {
     InHook in(g_inAttr);
     if (attr == kFatLevelStat) {
@@ -1580,8 +1622,12 @@ bool hookAttrThunk() {
     for (int i = 5; i < 16; ++i) if (cur[i] != 0xCC) return false;
     memcpy(g_attrOrig, cur, 16);
 #ifdef PENGVIN_NATIVE
-    static uintptr_t unused = 0;  // (hookAttr calls 03336210 itself)
-    return g_attrHooked = hw_pv_detour(uintptr_t(t), cur, 5, reinterpret_cast<const void*>(&hookAttr), &unused);
+    static uintptr_t unused = 0;  // (the thunk goes on to 03336210 itself)
+    g_attrTo = g_base + kAttrTarget;
+    static uintptr_t thunk = 0;
+    if (!thunk) thunk = passThunk(reinterpret_cast<const void*>(&attrDecide), Swap::R8d, &g_attrTo);
+    if (!thunk) return false;
+    return g_attrHooked = hw_pv_detour(uintptr_t(t), cur, 5, reinterpret_cast<const void*>(thunk), &unused);
 #endif
     uint8_t patch[16] = {0xFF, 0x25, 0, 0, 0, 0};  // jmp [hookAttr]
     const uintptr_t to = reinterpret_cast<uintptr_t>(&hookAttr);
@@ -1857,6 +1903,35 @@ uint8_t* g_tramp = nullptr;
 bool g_setHooked = false;
 uint8_t g_setOrig[16];
 
+#ifdef PENGVIN_NATIVE
+// The value the setter is to write (hookSet's choice, without calling on): for passThunk.
+float __fastcall setDecide(uintptr_t store, uint64_t id, float v, uintptr_t ret) {
+    float out = v;
+    try {
+        InHook in(g_inSet);
+        if (!t_ours && kindOf(uint32_t(id)) >= 0) {
+            bool sub = false;
+            const SubTable* tb = g_sub[g_subCur & 1];
+            for (int k = 0; k < kSubStores && !sub; ++k) {
+                if (tb[k].store != store) continue;
+                for (uint32_t i = 0; i < tb[k].n; ++i)
+                    if (tb[k].id[i] == uint32_t(id)) { out = tb[k].v[i], sub = true; break; }
+                break;
+            }
+            const LONG at = InterlockedIncrement(&g_ringHead) - 1;
+            if (at - g_ringTail < LONG(kRing)) {
+                SetRec& r = g_ring[uint32_t(at) % kRing];
+                r.store = store, r.id = uint32_t(id), r.v = v, r.sub = sub, r.ret = ret;
+            } else {
+                InterlockedIncrement(&g_ringLost);
+            }
+        }
+    } catch (...) {
+        out = v;
+    }
+    return out;
+}
+#endif
 void __fastcall hookSet(uintptr_t store, uint64_t id, float v, uint64_t r9) {
     InHook in(g_inSet);
     float out = v;
@@ -1927,7 +2002,10 @@ bool hookSetter() {
     if (!sigOk(kSetParam, kSigSet, sizeof kSigSet)) return false;
 #ifdef PENGVIN_NATIVE
     memcpy(g_setOrig, tgt, 16);
-    if (!hw_pv_detour(uintptr_t(tgt), kSigSet, sizeof kSigSet, reinterpret_cast<const void*>(&hookSet), reinterpret_cast<uintptr_t*>(&g_tramp))) return false;
+    static uintptr_t thunk = 0;  // (it jumps on through g_tramp, which PengVIn fills before the hook goes in)
+    if (!thunk) thunk = passThunk(reinterpret_cast<const void*>(&setDecide), Swap::Xmm2, reinterpret_cast<const uintptr_t*>(&g_tramp));
+    if (!thunk) return false;
+    if (!hw_pv_detour(uintptr_t(tgt), kSigSet, sizeof kSigSet, reinterpret_cast<const void*>(thunk), reinterpret_cast<uintptr_t*>(&g_tramp))) return false;
     g_setTarget = g_tramp;  // our own calls skip the hook
     return g_setHooked = true;
 #endif
