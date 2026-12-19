@@ -1,6 +1,5 @@
 # Heavy Weight
 
-An addon for [Kerosene](https://kerosene.gg): GTA VI, Xbox Series build 1.0.2.1, story mode, offline only.
 
 <p>
   <img src="screenshots/lucia-on-the-couch.jpg" height="300" alt="Lucia on the couch">
@@ -22,19 +21,8 @@ Eat too much and sleep, and they go on gaining; train and eat less, and they los
 
 ## You need
 
-- Kerosene 0.10.0 or newer with its ViceHook: https://kerosene.gg
 - Game build 1.0.2.1. Made and tested under Vodka. Other layers (larp and its forks, VIctory, darner..) are untested;
   where the layer differs, faces keep the game's own shape.
-
-## Install
-
-1. Close the game. Back up your saves.
-2. Download the zip from Releases and copy what is in its "mods" folder into your own "mods" folder, the one that has Kerosene.asi in it.
-
-   ![Copy the Kerosene folder and HeavyWeight.asi from the zip into your mods folder](screenshots/install.png)
-
-3. Start the game, open Kerosene's menu: Addons > Heavy Weight.
-   Belly Physics, Arms Avoid Hips, Clothes Fit and the stage names can be switched off there.
 
 Don't use Kerosene's own Wardrobe > Body Shape for Jason and Lucia at the same time: both want to shape the same body.
 
