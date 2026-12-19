@@ -103,6 +103,11 @@ as the skin. So they follow both the body's shape and its movement. In every fra
 just touch that surface. If the arm hangs closer than that, it is turned out to there; a hip that swings away lets it come back. `fit.arm_gap` leaves more room, or less. The angle is evened out over about a tenth of a second, so it looks like a soft push.
 The more the elbow is bent, or the arm reaches forward or back, the less it does: a hand on the hip stays there. `fit.arms_out` sets a least angle besides.
 
+## Linux (PengVIn)
+
+PengVIn's own Kerosene does not load addons, so there is a native PengVIn mod. See [pengvin/README.md](pengvin/README.md)
+for install steps and how it differs from the Windows addon (faces keep their own shape). Build it with `./build.sh`.
+
 ## Problems
 
 Send mods\ViceHook.log and say which layer (emulator) and Kerosene version you use.
