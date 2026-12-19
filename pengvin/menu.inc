@@ -1,0 +1,460 @@
+// Heavy Weight's own menu in the game, drawn on PengVIn's overlay (part of host.inc, namespace hwpv).
+//
+// Kerosene's menu, as the addon fills it (the rows of host.inc), page by page: the same pages, links and rows as on
+// Windows, while the game goes on behind it, so the body is seen as it changes. It opens with a hotkey (F6, or RB +
+// d-pad right; PengVIn's Hotkeys tab changes them). On top: who is shaped and at what stage, always in view.
+//
+// Threads: keys and the pad come on PengVIn's input thread and are only queued here; the script thread's tick takes
+// them, calls the addon's handlers (as Kerosene does, on the game's script fiber) and lays out what is shown; the
+// overlay (PengVIn's HUD thread) draws that copy.
+
+std::atomic<bool> g_open{false};
+pengvin_action_id_t g_openAction = 0;
+
+enum Cmd : uint8_t { C_TOGGLE, C_UP, C_DOWN, C_LEFT, C_RIGHT, C_BIG_LEFT, C_BIG_RIGHT, C_ENTER, C_BACK, C_PAGE_UP, C_PAGE_DOWN };
+struct Queued { Cmd cmd; bool pad; };
+std::mutex g_cmdLock;
+std::vector<Queued> g_cmds;
+
+void pushCmd(Cmd c, bool pad) {
+    std::lock_guard<std::mutex> l(g_cmdLock);
+    if (g_cmds.size() < 64) g_cmds.push_back({c, pad});
+}
+
+// ---- what is shown (laid out on the script thread, drawn on the HUD thread) ----
+struct RowView {
+    std::string label, value;
+    Kind kind = K_INFO;
+    bool on = false;          // a toggle that is on
+    bool adjustable = false;  // left and right change it
+};
+struct View {
+    bool open = false;
+    std::string page;                                         // where we are: "Body Shapes > Belly"
+    std::vector<std::pair<std::string, std::string>> status;  // always on top
+    std::vector<RowView> rows;                                // the window of rows in view
+    int sel = -1;                                             // in rows
+    int first = 0, total = 0;                                 // the window's first row of all of them, and their number
+    std::string desc, hint;
+};
+std::mutex g_viewLock;
+View g_view;
+
+constexpr int kShown = 13;  // rows in view at once
+
+struct Level { KeroMenu menu; int sel; int first; };
+std::vector<Level> g_stack;  // the pages opened, the last in view (script thread)
+bool g_padHints = false;     // the last move came from a pad
+std::string g_closeKey;      // how the menu is closed, as PengVIn tells the hotkey
+
+KeroMenu menuNamed(const char* t) {
+    for (size_t i = 0; i < g_menus.size(); ++i)
+        if (g_menus[i] == t) return KeroMenu(i + 1);
+    return 0;
+}
+std::string pageName(KeroMenu m) {
+    const std::string t = title(m);
+    if (t.compare(0, 13, "Heavy Weight ") == 0) return t.substr(13);
+    return t;
+}
+// The rows of the root page that the status on top shows instead.
+bool onTop(const Item& it) {
+    return it.kind == K_INFO && prefix(it.menu).empty() && (it.label == "Character" || it.label == "Fat" || it.label == "Other Character");
+}
+bool selectable(const Item& it) {
+    return it.kind == K_TOGGLE || it.kind == K_INT || it.kind == K_FLOAT || it.kind == K_LIST || it.kind == K_ACTION || it.kind == K_LINK;
+}
+std::vector<KeroItem> rowsOf(KeroMenu m) {
+    std::vector<KeroItem> out;
+    if (m < 1 || m > g_order.size()) return out;
+    for (KeroItem h : g_order[m - 1])
+        if (const Item* it = item(h); it && it->visible && it->bound && !onTop(*it)) out.push_back(h);
+    return out;
+}
+std::string infoText(const Item& it) {
+    char b[256] = "";
+    if (it.fn) guarded([&] { reinterpret_cast<KeroTextFn>(it.fn)(it.user, b, sizeof b); });
+    return b;
+}
+// The addon's format for a value ("%d%%", "-%.0f%%", "%.2f cm"): its one conversion decides int or double.
+std::string fmtValue(const Item& it) {
+    char b[96];
+    const std::string& f = it.fmt;
+    char conv = 0;
+    for (size_t i = 0; i < f.size(); ++i) {
+        if (f[i] != '%') continue;
+        if (i + 1 < f.size() && f[i + 1] == '%') { ++i; continue; }
+        size_t j = i + 1;
+        while (j < f.size() && strchr("-+ #0123456789.", f[j])) ++j;
+        if (j < f.size()) conv = f[j];
+        break;
+    }
+    if (conv == 'd' || conv == 'i') snprintf(b, sizeof b, f.c_str(), int(std::lround(it.value)));
+    else if (conv == 'f' || conv == 'g' || conv == 'e') snprintf(b, sizeof b, f.c_str(), it.value);
+    else if (it.kind == K_INT) snprintf(b, sizeof b, "%d", int(std::lround(it.value)));
+    else snprintf(b, sizeof b, "%.2f", it.value);
+    return b;
+}
+std::string valueText(const Item& it) {
+    switch (it.kind) {
+    case K_TOGGLE: return it.value != 0 ? "On" : "Off";
+    case K_INT:
+    case K_FLOAT: return fmtValue(it);
+    case K_LIST: {
+        const long i = std::lround(it.value);
+        return i >= 0 && size_t(i) < it.options.size() ? it.options[size_t(i)] : std::string();
+    }
+    case K_LINK: return ">";
+    case K_INFO: return infoText(it);
+    default: return "";
+    }
+}
+
+// ---- a change made in the menu: into the row, PengVIn's setting of it, and the addon's handler ----
+void choose(KeroItem h, double v) {
+    Item* it = item(h);
+    if (!it || !it->bound) return;
+    it->value = v;
+    toConfig(*it, v);
+    if (!it->fn) return;
+    guarded([&] {
+        switch (it->kind) {
+        case K_TOGGLE: reinterpret_cast<KeroToggleFn>(it->fn)(it->user, v != 0 ? 1 : 0); break;
+        case K_INT:
+        case K_LIST: reinterpret_cast<KeroIntFn>(it->fn)(it->user, int32_t(std::lround(v))); break;
+        case K_FLOAT: reinterpret_cast<KeroFloatFn>(it->fn)(it->user, float(v)); break;
+        default: break;
+        }
+    });
+}
+void adjust(KeroItem h, int dir, bool big) {
+    Item* it = item(h);
+    if (!it) return;
+    switch (it->kind) {
+    case K_TOGGLE: choose(h, it->value != 0 ? 0 : 1); break;
+    case K_LIST: {
+        const int n = int(it->options.size());
+        if (n > 0) choose(h, double(((int(std::lround(it->value)) + dir) % n + n) % n));
+        break;
+    }
+    case K_INT:
+    case K_FLOAT: {
+        const double step = it->step * (big ? 10 : 1);
+        double v = it->value + dir * step;
+        if (it->kind == K_INT) v = std::round(v);
+        else v = std::round(v / it->step) * it->step;  // (no drift from adding steps)
+        v = std::min(it->hi, std::max(it->lo, v));
+        if (std::fabs(v - it->value) > 1e-9) choose(h, v);
+        break;
+    }
+    default: break;
+    }
+}
+void openMenu() {
+    const KeroMenu root = menuNamed("Heavy Weight");
+    if (!root) return;
+    g_stack.assign(1, Level{root, 0, 0});
+    g_open = true;
+    if (g_host->size >= offsetof(pengvin_host_api_t, gpu_ext) && g_host->actions_ext.format_binding && g_openAction) {
+        char b[64];
+        const size_t n = g_host->actions_ext.format_binding(g_host->actions_ext.ctx, g_openAction, reinterpret_cast<uint8_t*>(b), sizeof b);
+        g_closeKey.assign(b, std::min(n, sizeof b));
+    }
+}
+void closeMenu() {
+    g_open = false;
+    g_stack.clear();
+}
+// The next row that can be chosen from i, going by dir (round the page), or -1.
+int nextSelectable(const std::vector<KeroItem>& rows, int i, int dir) {
+    const int n = int(rows.size());
+    for (int k = 1; k <= n; ++k) {
+        const int j = ((i + dir * k) % n + n) % n;
+        if (selectable(*item(rows[size_t(j)]))) return j;
+    }
+    return -1;
+}
+void apply(Cmd c) {
+    if (c == C_TOGGLE) return g_open ? closeMenu() : openMenu();
+    if (!g_open || g_stack.empty()) return;
+    Level& at = g_stack.back();
+    const std::vector<KeroItem> rows = rowsOf(at.menu);
+    const KeroItem h = at.sel >= 0 && at.sel < int(rows.size()) ? rows[size_t(at.sel)] : 0;
+    Item* it = item(h);
+    switch (c) {
+    case C_UP:
+    case C_DOWN:
+        if (!rows.empty()) at.sel = std::max(0, nextSelectable(rows, at.sel, c == C_UP ? -1 : 1));
+        break;
+    case C_PAGE_UP:
+    case C_PAGE_DOWN: {
+        if (rows.empty()) break;
+        const int to = std::min(int(rows.size()) - 1, std::max(0, at.sel + (c == C_PAGE_UP ? -kShown : kShown)));
+        at.sel = selectable(*item(rows[size_t(to)])) ? to : std::max(0, nextSelectable(rows, to, c == C_PAGE_UP ? 1 : -1));
+        break;
+    }
+    case C_LEFT:
+    case C_RIGHT:
+    case C_BIG_LEFT:
+    case C_BIG_RIGHT:
+        if (it) adjust(h, c == C_LEFT || c == C_BIG_LEFT ? -1 : 1, c == C_BIG_LEFT || c == C_BIG_RIGHT);
+        break;
+    case C_ENTER:
+        if (!it) break;
+        if (it->kind == K_LINK && it->target) {
+            g_stack.push_back(Level{it->target, -1, 0});
+        } else if (it->kind == K_ACTION) {
+            if (!it->fn) toast("Heavy Weight: \"" + it->label + "\" isn't there for the character you play now");
+            else guarded([&] { reinterpret_cast<KeroActionFn>(it->fn)(it->user); });
+        } else if (it->kind == K_TOGGLE || it->kind == K_LIST) {
+            adjust(h, 1, false);
+        }
+        break;
+    case C_BACK:
+        g_stack.pop_back();
+        if (g_stack.empty()) closeMenu();
+        break;
+    default: break;
+    }
+}
+
+// Each tick: the moves queued, then (after the addon's own tick) what is shown.
+void menuInput() {
+    std::vector<Queued> cmds;
+    {
+        std::lock_guard<std::mutex> l(g_cmdLock);
+        cmds.swap(g_cmds);
+    }
+    for (const Queued& q : cmds) {
+        if (q.cmd != C_TOGGLE) g_padHints = q.pad;
+        apply(q.cmd);
+    }
+}
+void menuLayout() {
+    View v;
+    if (g_open && !g_stack.empty()) {
+        v.open = true;
+        for (size_t i = 0; i < g_stack.size(); ++i) v.page += (i ? " > " : "") + pageName(g_stack[i].menu);
+        if (const KeroMenu root = menuNamed("Heavy Weight"))
+            for (KeroItem h : g_order[root - 1])
+                if (const Item* it = item(h); it && onTop(*it)) v.status.emplace_back(it->label, infoText(*it));
+        Level& at = g_stack.back();
+        const std::vector<KeroItem> rows = rowsOf(at.menu);
+        const int n = int(rows.size());
+        if (at.sel < 0 || at.sel >= n || !selectable(*item(rows[size_t(at.sel)]))) at.sel = n ? std::max(0, nextSelectable(rows, std::max(-1, std::min(at.sel, n - 1)), 1)) : 0;
+        if (at.sel < at.first) at.first = at.sel;
+        if (at.sel >= at.first + kShown) at.first = at.sel - kShown + 1;
+        at.first = std::max(0, std::min(at.first, n - kShown));
+        v.first = at.first, v.total = n;
+        for (int i = 0; i < n; ++i) {
+            const Item& it = *item(rows[size_t(i)]);
+            const bool inView = i >= at.first && i < at.first + kShown;
+            if (!inView) {
+                if (it.kind == K_INFO) infoText(it);  // (as Kerosene asks the rows of the page in view: "Body Shown" keeps the body at Max)
+                continue;
+            }
+            RowView r;
+            r.label = it.label, r.kind = it.kind, r.value = valueText(it), r.on = it.kind == K_TOGGLE && it.value != 0;
+            r.adjustable = it.kind == K_INT || it.kind == K_FLOAT || it.kind == K_LIST || it.kind == K_TOGGLE;
+            if (i == at.sel && selectable(it)) v.sel = int(v.rows.size()), v.desc = it.desc;
+            v.rows.push_back(std::move(r));
+        }
+        const std::string close = g_closeKey.empty() ? std::string() : "   " + g_closeKey + ": close";
+        v.hint = g_padHints ? "D-pad: choose and change   LB + Left/Right: bigger steps   A: select   B: back" + close
+                            : "Arrows: choose and change   Shift: bigger steps   Enter: select   Backspace: back" + close;
+    }
+    std::lock_guard<std::mutex> l(g_viewLock);
+    g_view = std::move(v);
+}
+
+// ---- input (PengVIn's input thread): only queued ----
+bool onKey(uintptr_t, uint8_t vk, bool down, uint16_t, uint8_t mods) {
+    if (!g_open.load(std::memory_order_relaxed)) return false;
+    const bool big = (mods & PENGVIN_MOD_SHIFT) != 0;
+    Cmd c;
+    switch (vk) {
+    case PENGVIN_VK_UP: c = C_UP; break;
+    case PENGVIN_VK_DOWN: c = C_DOWN; break;
+    case PENGVIN_VK_LEFT: c = big ? C_BIG_LEFT : C_LEFT; break;
+    case PENGVIN_VK_RIGHT: c = big ? C_BIG_RIGHT : C_RIGHT; break;
+    case PENGVIN_VK_PRIOR: c = C_PAGE_UP; break;
+    case PENGVIN_VK_NEXT: c = C_PAGE_DOWN; break;
+    case PENGVIN_VK_RETURN: c = C_ENTER; break;
+    case PENGVIN_VK_BACK:
+    case PENGVIN_VK_ESCAPE: c = C_BACK; break;
+    default: return false;  // (the game keeps the rest: walk round and look while the menu is open)
+    }
+    if (down) pushCmd(c, false);  // (held keys come again as repeats)
+    return true;
+}
+struct PadSeen { uint32_t held = 0, repeating = 0; double repeatAt = 0; };
+PadSeen g_padSeen[8];
+double nowSeconds() {
+    timespec t{};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return double(t.tv_sec) + double(t.tv_nsec) * 1e-9;
+}
+uint32_t onPad(uintptr_t, uint32_t slot, bool connected, pengvin_pad_t* pad) {
+    if (!pad || slot >= 8) return 0;
+    PadSeen& p = g_padSeen[slot];
+    const uint32_t b = connected ? pad->buttons : 0;
+    if (!g_open.load(std::memory_order_relaxed)) {  // (what is held as it opens, the hotkey's chord too, is no move)
+        p.held = b, p.repeating = 0;
+        return 0;
+    }
+    const uint32_t pressed = b & ~p.held;
+    const bool big = (b & PENGVIN_PAD_LEFT_SHOULDER) != 0;
+    const double now = nowSeconds();
+    auto move = [&](uint32_t button) -> int {
+        switch (button) {
+        case PENGVIN_PAD_DPAD_UP: return C_UP;
+        case PENGVIN_PAD_DPAD_DOWN: return C_DOWN;
+        case PENGVIN_PAD_DPAD_LEFT: return big ? C_BIG_LEFT : C_LEFT;
+        case PENGVIN_PAD_DPAD_RIGHT: return big ? C_BIG_RIGHT : C_RIGHT;
+        case PENGVIN_PAD_A: return C_ENTER;
+        case PENGVIN_PAD_B: return C_BACK;
+        default: return -1;
+        }
+    };
+    static const uint32_t kButtons[] = {PENGVIN_PAD_DPAD_UP, PENGVIN_PAD_DPAD_DOWN, PENGVIN_PAD_DPAD_LEFT, PENGVIN_PAD_DPAD_RIGHT, PENGVIN_PAD_A, PENGVIN_PAD_B};
+    for (uint32_t button : kButtons)
+        if (pressed & button) {
+            pushCmd(Cmd(move(button)), true);
+            if (button & (PENGVIN_PAD_DPAD_UP | PENGVIN_PAD_DPAD_DOWN | PENGVIN_PAD_DPAD_LEFT | PENGVIN_PAD_DPAD_RIGHT)) p.repeating = button, p.repeatAt = now + 0.4;
+        }
+    if (p.repeating && !(b & p.repeating)) p.repeating = 0;
+    if (p.repeating && now >= p.repeatAt) {  // a d-pad direction held: again and again
+        pushCmd(Cmd(move(p.repeating)), true);
+        p.repeatAt = now + (p.repeating & (PENGVIN_PAD_DPAD_LEFT | PENGVIN_PAD_DPAD_RIGHT) ? 0.06 : 0.09);
+    }
+    p.held = b;
+    // The game keeps the sticks, triggers and the other buttons; the menu's own buttons are kept from it.
+    return PENGVIN_PAD_DPAD_UP | PENGVIN_PAD_DPAD_DOWN | PENGVIN_PAD_DPAD_LEFT | PENGVIN_PAD_DPAD_RIGHT | PENGVIN_PAD_A | PENGVIN_PAD_B | PENGVIN_PAD_LEFT_SHOULDER;
+}
+void onOpenAction(uintptr_t, pengvin_action_id_t) { pushCmd(C_TOGGLE, false); }
+
+// ---- drawing (PengVIn's HUD thread) ----
+struct Paint {
+    const pengvin_overlay_t* o;
+    float s;      // pixels for one of 1080p's
+    float unit;   // text scale for text 1 pixel high (at 1080p)
+    void rect(float x, float y, float w, float h, const float c[4], float r = 0) const { o->rect(o->ctx, x, y, w, h, c[0], c[1], c[2], c[3], r * s); }
+    float scaleFor(float px) const { return px * s * unit; }
+    float width(const std::string& t, float px) const {
+        float w = 0, h = 0;
+        o->measure(o->ctx, view(t), scaleFor(px), &w, &h);
+        return w;
+    }
+    void text(float x, float y, float h, const std::string& t, float px, const float c[4], int align = 0) const {
+        float w = 0, th = 0;
+        o->measure(o->ctx, view(std::string("Hg")), scaleFor(px), &w, &th);
+        o->text(o->ctx, x, y + (h - th) * 0.5f, view(t), scaleFor(px), c[0], c[1], c[2], c[3], align);
+    }
+    // t cut to fit w, with "..." when cut
+    std::string fit(const std::string& t, float px, float w) const {
+        if (width(t, px) <= w) return t;
+        std::string c = t;
+        while (!c.empty() && width(c + "...", px) > w) {
+            c.pop_back();
+            while (!c.empty() && (uint8_t(c.back()) & 0xC0) == 0x80) c.pop_back();  // (whole UTF-8 characters)
+        }
+        return c + "...";
+    }
+    std::vector<std::string> wrap(const std::string& t, float px, float w, size_t most) const {
+        std::vector<std::string> lines;
+        std::string line, word;
+        std::istringstream in(t);
+        while (in >> word) {
+            const std::string tried = line.empty() ? word : line + " " + word;
+            if (line.empty() || width(tried, px) <= w) line = tried;
+            else lines.push_back(line), line = word;
+        }
+        if (!line.empty()) lines.push_back(line);
+        if (lines.size() > most) lines.resize(most), lines.back() = fit(lines.back() + " ...", px, w);
+        return lines;
+    }
+};
+void onOverlay(uintptr_t, const pengvin_overlay_t* o) {
+    if (!o || o->size < offsetof(pengvin_overlay_t, canvas_create) || !g_open.load(std::memory_order_relaxed)) return;
+    View v;
+    {
+        std::lock_guard<std::mutex> l(g_viewLock);
+        if (!g_view.open) return;
+        v = g_view;
+    }
+    try {
+        Paint p{o, std::max(0.5f, o->height / 1080.f), 1.f};
+        float w1 = 0, h1 = 0;
+        o->measure(o->ctx, view(std::string("Hg")), 1.f, &w1, &h1);
+        p.unit = h1 > 0 ? 1.2f / h1 : 1.f / 14.f;  // (16 below: a line of text 19 pixels high at 1080p)
+        static const float kAccent[4] = {0.91f, 0.45f, 0.20f, 1.f}, kHead[4] = {0.10f, 0.11f, 0.14f, 0.94f}, kBody[4] = {0.05f, 0.06f, 0.08f, 0.86f},
+                           kSel[4] = {0.91f, 0.45f, 0.20f, 0.26f}, kText[4] = {0.95f, 0.95f, 0.96f, 1.f}, kDim[4] = {0.64f, 0.66f, 0.70f, 1.f},
+                           kOn[4] = {0.45f, 0.86f, 0.52f, 1.f}, kCaps[4] = {0.91f, 0.62f, 0.45f, 1.f}, kTrack[4] = {1.f, 1.f, 1.f, 0.10f},
+                           kThumb[4] = {0.91f, 0.45f, 0.20f, 0.85f};
+        const float s = p.s, x = 36 * s, w = 470 * s, pad = 14 * s;
+        float y = 80 * s;
+        // the title
+        p.rect(x, y, w, 46 * s, kAccent, 6);
+        p.text(x + pad, y, 46 * s, "HEAVY WEIGHT", 21, kText);
+        y += 46 * s;
+        // who and the stage, always
+        if (!v.status.empty()) {
+            const float line = 25 * s, h = line * float(v.status.size()) + 12 * s;
+            p.rect(x, y, w, h, kHead);
+            float ly = y + 6 * s;
+            for (const auto& st : v.status) {
+                p.text(x + pad, ly, line, st.first, 15, kDim);
+                const float lw = 150 * s;
+                p.text(x + pad + lw, ly, line, p.fit(st.second, 16, w - 2 * pad - lw), 16, kText);
+                ly += line;
+            }
+            y += h;
+        }
+        // where
+        p.rect(x, y, w, 32 * s, kHead);
+        p.text(x + pad, y, 32 * s, p.fit(v.page, 15, w - 2 * pad), 15, kCaps);
+        y += 32 * s;
+        // the rows
+        const float rowH = 34 * s, listH = rowH * float(std::max<size_t>(1, v.rows.size()));
+        p.rect(x, y, w, listH, kBody);
+        if (v.rows.empty()) p.text(x + pad, y, rowH, "Nothing here for the character you play now", 16, kDim);
+        for (size_t i = 0; i < v.rows.size(); ++i) {
+            const RowView& r = v.rows[i];
+            const float ry = y + rowH * float(i);
+            const bool sel = int(i) == v.sel;
+            if (sel) {
+                p.rect(x, ry, w, rowH, kSel);
+                p.rect(x, ry, 4 * s, rowH, kAccent);
+            }
+            if (r.kind == K_HEADER) {
+                p.text(x + pad, ry, rowH, r.label, 14, kCaps);
+                continue;
+            }
+            const bool info = r.kind == K_INFO;
+            std::string value = r.value;
+            if (sel && r.adjustable && r.kind != K_TOGGLE) value = "<  " + value + "  >";
+            const float valueW = value.empty() ? 0 : std::min(w * 0.55f, p.width(value, 16) + 2 * s);
+            const float labelW = w - 2 * pad - valueW - (value.empty() ? 0 : 12 * s) - 6 * s;
+            p.text(x + pad, ry, rowH, p.fit(r.label, 16, labelW), 16, info ? kDim : kText);
+            if (!value.empty())
+                p.text(x + w - pad - 6 * s, ry, rowH, p.fit(value, 16, valueW), 16, r.kind == K_TOGGLE ? (r.on ? kOn : kDim) : info ? kText : sel ? kText : kDim, 2);
+        }
+        if (v.total > int(v.rows.size()) && v.total > 0) {  // where the window is in the page
+            const float tx = x + w - 5 * s, th = listH * float(v.rows.size()) / float(v.total);
+            p.rect(tx, y, 3 * s, listH, kTrack);
+            p.rect(tx, y + listH * float(v.first) / float(v.total), 3 * s, th, kThumb);
+        }
+        y += listH;
+        // what the row is, and the keys
+        const std::vector<std::string> desc = p.wrap(v.desc, 14, w - 2 * pad, 4);
+        const std::vector<std::string> hint = p.wrap(v.hint, 13, w - 2 * pad, 3);
+        const float dl = 21 * s, hl = 19 * s;
+        const float h = (desc.empty() ? 0 : dl * float(desc.size()) + 8 * s) + hl * float(hint.size()) + 14 * s;
+        p.rect(x, y, w, h, kHead, 0);
+        float ly = y + 7 * s;
+        for (const std::string& d : desc) p.text(x + pad, ly, dl, d, 14, kText), ly += dl;
+        if (!desc.empty()) ly += 8 * s;
+        for (const std::string& d : hint) p.text(x + pad, ly, hl, d, 13, kDim), ly += hl;
+    } catch (...) {
+    }
+}

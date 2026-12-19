@@ -295,7 +295,7 @@ bool hw_pv_readable(uintptr_t at, size_t n) {
 //  Kerosene's menu, on PengVIn's mod settings
 // ============================================================================================
 namespace hwpv {
-enum Kind { K_TOGGLE, K_INT, K_FLOAT, K_LIST, K_ACTION, K_INFO, K_OTHER };
+enum Kind { K_TOGGLE, K_INT, K_FLOAT, K_LIST, K_ACTION, K_INFO, K_LINK, K_HEADER };
 struct Item {
     Kind kind;
     KeroMenu menu;
@@ -311,9 +311,16 @@ struct Item {
     bool registered = false;
     bool echo = false;       // a value we set ourselves is on its way back
     double echoValue = 0;
+    // What the in-game menu (menu.inc) shows: the row as the addon last made it.
+    double value = 0;        // the value now (a toggle 0/1, a list's index)
+    double lo = 0, hi = 0, step = 1;
+    std::string fmt;         // the addon's printf format of the value
+    KeroMenu target = 0;     // a link's page
+    bool visible = true;
 };
 std::vector<std::string> g_menus;  // KeroMenu n: g_menus[n - 1]
 std::vector<Item> g_items;          // KeroItem n: g_items[n - 1]
+std::vector<std::vector<KeroItem>> g_order;  // each page's rows as the addon filled it last (KeroMenu n: g_order[n - 1])
 bool g_sealed = false;              // PengVIn takes no more settings
 KeroTickFn g_tick = nullptr;
 void* g_tickUser = nullptr;
@@ -348,25 +355,33 @@ KeroItem find(KeroMenu menu, const char* label, Kind kind) {
 }
 // A new row, or the one there was with this page and label (Kerosene's pages filled anew: its value is the same setting).
 KeroItem add(KeroMenu menu, const char* label, const char* desc, Kind kind, void* fn, void* user, Item** out) {
+    if (menu < 1 || menu > g_menus.size()) return *out = nullptr, 0;
+    auto shown = [menu](KeroItem h) {
+        std::vector<KeroItem>& o = g_order[menu - 1];
+        if (std::find(o.begin(), o.end(), h) == o.end()) o.push_back(h);
+        return h;
+    };
     KeroItem h = find(menu, label ? label : "", kind);
     if (h) {
         Item& it = g_items[h - 1];
-        it.fn = fn, it.user = user, it.bound = true;
+        it.fn = fn, it.user = user, it.bound = true, it.visible = true;
+        if (desc) it.desc = desc;
         *out = &it;
-        return h;
+        return shown(h);
     }
-    if (g_sealed) {
-        *out = nullptr;
-        char b[200];
-        snprintf(b, sizeof b, "menu: \"%s\" came after the start: PengVIn takes no new settings then", label ? label : "");
-        hostLog(PENGVIN_LOG_DEBUG, b);
-        return 0;
-    }
+    // A row first met after the start is the in-game menu's alone: PengVIn takes no new settings then.
     Item it;
     it.kind = kind, it.menu = menu, it.label = label ? label : "", it.desc = desc ? desc : "", it.fn = fn, it.user = user;
     g_items.push_back(it);
     *out = &g_items.back();
-    return KeroItem(g_items.size());
+    return shown(KeroItem(g_items.size()));
+}
+void toConfig(Item& it, double v);
+// A row (re)made with a first value: as Kerosene makes a page's rows anew, it starts from it (but a saved setting).
+void startAt(Item* it, double initial) {
+    if (!it || (it->saved && it->registered && g_sealed)) return;
+    it->value = initial;
+    if (g_sealed) toConfig(*it, initial);
 }
 
 template <class F> void guarded(F f) {
@@ -385,21 +400,25 @@ bool echoed(Item& it, double v) {  // our own set_* coming back: not the user's
 }
 void cbBool(uintptr_t u, pengvin_config_id_t, bool v) {
     Item* it = item(KeroItem(u));
+    if (it) it->value = (v ? 1 : 0);
     if (!it || echoed(*it, v ? 1 : 0) || !it->bound || !it->fn) return;
     guarded([&] { reinterpret_cast<KeroToggleFn>(it->fn)(it->user, v ? 1 : 0); });
 }
 void cbInt(uintptr_t u, pengvin_config_id_t, int64_t v) {
     Item* it = item(KeroItem(u));
+    if (it) it->value = double(v);
     if (!it || echoed(*it, double(v)) || !it->bound || !it->fn) return;
     guarded([&] { reinterpret_cast<KeroIntFn>(it->fn)(it->user, int32_t(v)); });
 }
 void cbFloat(uintptr_t u, pengvin_config_id_t, double v) {
     Item* it = item(KeroItem(u));
+    if (it) it->value = double(v);
     if (!it || echoed(*it, v) || !it->bound || !it->fn) return;
     guarded([&] { reinterpret_cast<KeroFloatFn>(it->fn)(it->user, float(v)); });
 }
 void cbChoice(uintptr_t u, pengvin_config_id_t, uint32_t v) {
     Item* it = item(KeroItem(u));
+    if (it) it->value = double(v);
     if (!it || echoed(*it, double(v)) || !it->bound || !it->fn) return;
     guarded([&] { reinterpret_cast<KeroIntFn>(it->fn)(it->user, int32_t(v)); });
 }
@@ -463,6 +482,7 @@ void seal() {
         if (it.kind == K_TOGGLE) {
             const bool now = c.get_bool(c.ctx, it.id);
             if (it.saved && now != (it.iinit != 0)) cbBool(uintptr_t(i + 1), it.id, now);
+            else if (it.saved) it.value = now ? 1 : 0;
             else if (!it.saved && now != (it.iinit != 0)) it.echo = true, it.echoValue = double(it.iinit != 0), c.set_bool(c.ctx, it.id, it.iinit != 0);
         } else if (it.kind == K_INT && !it.saved && c.get_int(c.ctx, it.id) != it.iinit) {
             it.echo = true, it.echoValue = double(it.iinit), c.set_int(c.ctx, it.id, it.iinit);
@@ -480,6 +500,7 @@ KeroMenu kMenuCreate(void*, const char* t) {
     for (size_t i = 0; i < g_menus.size(); ++i)
         if (g_menus[i] == t) return KeroMenu(i + 1);
     g_menus.push_back(t ? t : "");
+    g_order.emplace_back();
     return KeroMenu(g_menus.size());
 }
 KeroItem kAddAction(void*, KeroMenu m, const char* label, const char* desc, KeroActionFn fn, void* user) {
@@ -490,9 +511,10 @@ KeroItem kAddToggle(void*, KeroMenu m, const char* label, const char* desc, int3
     Item* it = nullptr;
     const KeroItem h = add(m, label, desc, K_TOGGLE, reinterpret_cast<void*>(fn), user, &it);
     if (it && !it->registered) it->iinit = initial;
+    if (it) it->lo = 0, it->hi = 1, startAt(it, initial != 0 ? 1 : 0);
     return h;
 }
-KeroItem kAddInt(void*, KeroMenu m, const char* label, const char* desc, int32_t initial, int32_t lo, int32_t hi, int32_t step, const char*, KeroIntFn fn, void* user) {
+KeroItem kAddInt(void*, KeroMenu m, const char* label, const char* desc, int32_t initial, int32_t lo, int32_t hi, int32_t step, const char* fmt, KeroIntFn fn, void* user) {
     Item* it = nullptr;
     const bool had = find(m, label ? label : "", K_INT) != 0;
     const KeroItem h = add(m, label, desc, K_INT, reinterpret_cast<void*>(fn), user, &it);
@@ -500,9 +522,10 @@ KeroItem kAddInt(void*, KeroMenu m, const char* label, const char* desc, int32_t
         it->imin = had ? std::min<int64_t>(it->imin, lo) : lo, it->imax = had ? std::max<int64_t>(it->imax, hi) : hi;
         it->istep = step, it->iinit = had ? it->iinit : initial;
     }
+    if (it) it->lo = lo, it->hi = hi, it->step = std::max(1, step), it->fmt = fmt ? fmt : "", startAt(it, initial);
     return h;
 }
-KeroItem kAddFloat(void*, KeroMenu m, const char* label, const char* desc, float initial, float lo, float hi, float step, const char*, KeroFloatFn fn, void* user) {
+KeroItem kAddFloat(void*, KeroMenu m, const char* label, const char* desc, float initial, float lo, float hi, float step, const char* fmt, KeroFloatFn fn, void* user) {
     Item* it = nullptr;
     const bool had = find(m, label ? label : "", K_FLOAT) != 0;
     const KeroItem h = add(m, label, desc, K_FLOAT, reinterpret_cast<void*>(fn), user, &it);
@@ -510,6 +533,7 @@ KeroItem kAddFloat(void*, KeroMenu m, const char* label, const char* desc, float
         it->fmin = had ? std::min<double>(it->fmin, lo) : lo, it->fmax = had ? std::max<double>(it->fmax, hi) : hi;
         it->fstep = step, it->finit = had ? it->finit : initial;
     }
+    if (it) it->lo = lo, it->hi = hi, it->step = step > 0 ? step : std::max(1e-3, double(hi - lo) / 100.0), it->fmt = fmt ? fmt : "", startAt(it, initial);
     return h;
 }
 KeroItem kAddList(void*, KeroMenu m, const char* label, const char* desc, const char* const* options, uint32_t n, int32_t initial, KeroIntFn fn, void* user) {
@@ -520,11 +544,14 @@ KeroItem kAddList(void*, KeroMenu m, const char* label, const char* desc, const 
         for (uint32_t i = 0; i < n; ++i) it->options.push_back(options[i] ? options[i] : "");
         it->iinit = initial;
     }
+    if (it) it->lo = 0, it->hi = std::max<int64_t>(0, int64_t(it->options.size()) - 1), it->step = 1, startAt(it, initial);
     return h;
 }
-KeroItem kAddLink(void*, KeroMenu m, const char* label, const char* desc, KeroMenu) {
+KeroItem kAddLink(void*, KeroMenu m, const char* label, const char* desc, KeroMenu to) {
     Item* it = nullptr;
-    return add(m, label, desc, K_OTHER, nullptr, nullptr, &it);  // (PengVIn's settings are one list: links lead nowhere)
+    const KeroItem h = add(m, label, desc, K_LINK, nullptr, nullptr, &it);  // (in PengVIn's settings, one list: they lead nowhere)
+    if (it) it->target = to;
+    return h;
 }
 KeroItem kAddInfo(void*, KeroMenu m, const char* label, const char* desc, KeroTextFn fn, void* user) {
     Item* it = nullptr;
@@ -532,30 +559,40 @@ KeroItem kAddInfo(void*, KeroMenu m, const char* label, const char* desc, KeroTe
 }
 KeroItem kAddHeader(void*, KeroMenu m, const char* label) {
     Item* it = nullptr;
-    return add(m, label, "", K_OTHER, nullptr, nullptr, &it);
+    return add(m, label, "", K_HEADER, nullptr, nullptr, &it);
+}
+// The value into PengVIn's setting of the row, if it has one; its change coming back is dropped (echo).
+void toConfig(Item& it, double v) {
+    if (!it.registered || !g_sealed) return;
+    const pengvin_config_api_t& c = g_host->config;
+    double now = 0;
+    if (it.kind == K_TOGGLE) now = c.get_bool(c.ctx, it.id) ? 1 : 0;
+    else if (it.kind == K_INT) now = double(c.get_int(c.ctx, it.id));
+    else if (it.kind == K_FLOAT) now = c.get_float(c.ctx, it.id);
+    else if (it.kind == K_LIST) now = double(c.get_choice(c.ctx, it.id));
+    else return;
+    if (std::fabs(now - v) <= 1e-6) return;  // (each change is written to disk)
+    it.echo = true, it.echoValue = v;
+    if (it.kind == K_TOGGLE) c.set_bool(c.ctx, it.id, v != 0);
+    else if (it.kind == K_INT) c.set_int(c.ctx, it.id, int64_t(std::llround(v)));
+    else if (it.kind == K_FLOAT) c.set_float(c.ctx, it.id, v);
+    else c.set_choice(c.ctx, it.id, uint32_t(std::max(0.0, v)));
 }
 template <class T> int32_t setValue(KeroItem i, Kind kind, T v) {
     Item* it = item(i);
-    if (!it || it->kind != kind || !it->registered) return KEROSENE_BAD_HANDLE;
-    const pengvin_config_api_t& c = g_host->config;
-    double now = 0;
-    if (kind == K_TOGGLE) now = c.get_bool(c.ctx, it->id) ? 1 : 0;
-    else if (kind == K_INT) now = double(c.get_int(c.ctx, it->id));
-    else if (kind == K_FLOAT) now = c.get_float(c.ctx, it->id);
-    else now = double(c.get_choice(c.ctx, it->id));
-    if (std::fabs(now - double(v)) <= 1e-6) return KEROSENE_OK;  // (each change is written to disk)
-    it->echo = true, it->echoValue = double(v);
-    if (kind == K_TOGGLE) c.set_bool(c.ctx, it->id, v != 0);
-    else if (kind == K_INT) c.set_int(c.ctx, it->id, int64_t(v));
-    else if (kind == K_FLOAT) c.set_float(c.ctx, it->id, double(v));
-    else c.set_choice(c.ctx, it->id, uint32_t(v));
+    if (!it || it->kind != kind) return KEROSENE_BAD_HANDLE;
+    it->value = double(v);
+    toConfig(*it, double(v));
     return KEROSENE_OK;
 }
 int32_t kSetToggle(void*, KeroItem i, int32_t v) { return setValue(i, K_TOGGLE, v != 0 ? 1 : 0); }
 int32_t kSetInt(void*, KeroItem i, int32_t v) { return setValue(i, K_INT, v); }
 int32_t kSetFloat(void*, KeroItem i, float v) { return setValue(i, K_FLOAT, double(v)); }
 int32_t kSetList(void*, KeroItem i, int32_t v) { return setValue(i, K_LIST, v); }
-int32_t kSetVisible(void*, KeroItem, int32_t) { return KEROSENE_OK; }
+int32_t kSetVisible(void*, KeroItem i, int32_t visible) {
+    if (Item* it = item(i)) it->visible = visible != 0;
+    return KEROSENE_OK;
+}
 int32_t kSetSaved(void*, KeroItem i, int32_t saved) {
     if (Item* it = item(i)) it->saved = saved != 0;
     return KEROSENE_OK;
@@ -563,6 +600,7 @@ int32_t kSetSaved(void*, KeroItem i, int32_t saved) {
 int32_t kMenuClear(void*, KeroMenu m) {  // the page is filled again next: until then its rows lead nowhere
     for (Item& it : g_items)
         if (it.menu == m) it.bound = false, it.fn = nullptr;
+    if (m >= 1 && m <= g_order.size()) g_order[m - 1].clear();
     return KEROSENE_OK;
 }
 void kNotify(void*, const char* text) { toast(text ? text : ""); }
@@ -574,7 +612,8 @@ int32_t kDataDir(void*, char* out, uint32_t n) {
     snprintf(out, n, "%s", g_dataDir.c_str());
     return g_dataDir.size() < n ? KEROSENE_OK : KEROSENE_ERROR;
 }
-uint32_t kState(void*) { return 0; }
+extern std::atomic<bool> g_open;  // the in-game menu (menu.inc)
+uint32_t kState(void*) { return g_open.load(std::memory_order_relaxed) ? KEROSENE_STATE_MENU_OPEN : 0; }
 KeroseneApiV1 g_kapi{};
 
 // ---- the shipped settings: the mod's folder holds them, the data folder is where they are changed ----
@@ -606,8 +645,11 @@ void settleFiles() {
     }
 }
 
+#include "menu.inc"
+
 // ---- the mod's callbacks ----
 void onTick(uintptr_t, uint32_t, double dt, bool) {
+    guarded([&] { menuInput(); });
     guarded([&] {
         // the body at Max follows the sliders while "Edit Body at Max" is on (Kerosene: while its page was in view)
         if (g_editOn && !editBeat() && g_pagesWho != -2) {
@@ -617,6 +659,7 @@ void onTick(uintptr_t, uint32_t, double dt, bool) {
         }
         if (g_tick) g_tick(g_tickUser, dt);
     });
+    guarded([&] { menuLayout(); });
 }
 void onShutdown(uintptr_t) {
     guarded([] { kerosene_addon_shutdown(); });
@@ -679,6 +722,19 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(const p
                                    false, cbEdit, 0);
         if (g_editId) c.set_bool(c.ctx, g_editId, false);  // (each session starts with it off)
 
+        // The menu in the game: F6, or RB + d-pad right.
+        pengvin_action_desc_t a{};
+        a.size = sizeof a;
+        const std::string aid = "open_menu", alabel = "Open Heavy Weight Menu",
+                          adesc = "Opens and closes Heavy Weight's menu in the game, beside the character, while the game goes on.";
+        a.id = view(aid), a.label = view(alabel), a.description = view(adesc);
+        a.default_key = pengvin_key_chord_t{PENGVIN_VK_F6, 0};
+        a.default_pad = pengvin_pad_chord_t{PENGVIN_PAD_RIGHT_SHOULDER | PENGVIN_PAD_DPAD_RIGHT};
+        a.consume = true;
+        a.callback = onOpenAction;
+        g_openAction = host->actions.register_action(host->actions.ctx, &a);
+        if (!g_openAction) hostLog(PENGVIN_LOG_WARN, "menu: PengVIn refused the hotkey that opens the menu");
+
         if (kerosene_addon_init(&g_kapi) != KEROSENE_OK) return hostLog(PENGVIN_LOG_ERROR, "the addon did not start"), false;
         // The pages of Body Shapes are Jason's or Lucia's: both are made now, as PengVIn takes settings only at the start.
         makeParts(JASON);
@@ -688,7 +744,11 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(const p
         seal();
         callbacks->user = 0;
         callbacks->tick = onTick;
+        callbacks->overlay = onOverlay;
+        callbacks->on_key = onKey;
+        callbacks->on_gamepad = onPad;
         callbacks->shutdown = onShutdown;
+        hostLog(PENGVIN_LOG_INFO, g_openAction ? "menu: F6 (or RB + d-pad right) opens Heavy Weight's menu in the game" : "menu: in PengVIn's settings only");
         return true;
     } catch (const std::exception& e) {
         hostLog(PENGVIN_LOG_ERROR, e.what());
