@@ -19,6 +19,7 @@ Eat too much and sleep, and they go on gaining; train and eat less, and they los
 - Muscle shows on top of the fat, as the game has it for your level.
 - The Fitness app and the pause menu show the stage's name; the pause menu shows a weight to match.
 - Stages are kept per save slot.
+- Where the story makes Lucia lose weight and build muscle, the added stages go down with it (Story Weight Loss; it can be switched off).
 
 ## You need
 
@@ -34,7 +35,7 @@ Eat too much and sleep, and they go on gaining; train and eat less, and they los
    ![Copy the Kerosene folder and HeavyWeight.asi from the zip into your mods folder](screenshots/install.png)
 
 3. Start the game, open Kerosene's menu: Addons > Heavy Weight.
-   Belly Physics, Arms Avoid Hips, Clothes Fit and the stage names can be switched off there.
+   Belly Physics, Arms Avoid Hips, Clothes Fit, Story Weight Loss and the stage names can be switched off there.
 
 Don't use Kerosene's own Wardrobe > Body Shape for Jason and Lucia at the same time: both want to shape the same body.
 
@@ -104,6 +105,9 @@ just touch that surface. If the arm hangs closer than that, it is turned out to 
 The more the elbow is bent, or the arm reaches forward or back, the less it does: a hand on the hip stays there. `fit.arms_out` sets a least angle besides.
 
 ## Problems
+
+The main page's Game Record row should show a level for both characters a few seconds after a save is loaded. If it says "not found", nights don't add stages:
+the log's "Game Record" lines tell where it was looked for.
 
 Send mods\ViceHook.log and say which layer (emulator) and Kerosene version you use.
 

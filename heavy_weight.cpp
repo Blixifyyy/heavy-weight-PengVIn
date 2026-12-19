@@ -34,6 +34,7 @@
 
 #include <windows.h>
 #include <intrin.h>
+#include <psapi.h>
 #include <tlhelp32.h>
 
 #include <algorithm>
@@ -401,6 +402,8 @@ struct State {
 };
 State g_st[2];
 bool g_enabled = true;
+bool g_storyOn = true;  // Story Weight Loss
+void storyForget();     // a load: what was seen of a story change is void
 void liveInvalidate(double delay);  // the live fitness records are looked for again after this many seconds
 bool g_preview = false;
 int g_previewStage = 0;
@@ -957,6 +960,7 @@ void applyLoad(int slot) {
             g_st[w].extra = 0;  // a save from before the mod: the game's own level
         }
     }
+    storyForget();
     g_dirty = true;
     g_shownStage[0] = g_shownStage[1] = -2;
     liveInvalidate(8.0);  // the world was rebuilt: new record objects
@@ -1132,70 +1136,32 @@ void scanTwins() {
 }
 // For the log: every ped in the pool with body controls that could be a copy of the played one (Tools page).
 // ---- fitness record (the fitness script's per-character data) ------------------------------------
-// From the decrypted saves (ScriptSaveBlocks[15], 2026-12-10): per character {character hash, fat level, fat level,
-// 0, float progress, 0, 0, 0, 0, int, int, int, int (a meter), time, bool}. The script keeps it in memory; it is found by
-// the character hash followed by the level twice, in 8-byte slots (script values) or 4-byte fields.
-// a = S+4 (the body-type id; S+0 is the character hash), fat level at a+stride. live: a script object field points at
-// it (the character object's field 72 holds the record object; script 000069 class 1149 methods 10/11 read/write S+4).
-struct FitHit { uintptr_t a; int stride; uint32_t who; bool live = false; };
-std::vector<FitHit> g_fit;
-// Pattern (the save's field order, 4-byte fields as the live meal log uses): [level, level, 0, progress (float),
-// 0, 0, 0, 0, a, b, c, meter, time]; or the same in 8-byte slots. FitHit.a points at the first level.
-uint32_t g_fitTimeLo = 1500000000u, g_fitTimeHi = 1700000000u;  // the record's time must fall here (set from the game clock)
-int g_fitWant = -1;                                              // the level the record must hold (-1: any)
-size_t scanFit(const uint32_t* p, size_t n, FitHit* out, size_t cap) {
-    size_t k = 0;
-    const uint32_t lo = g_fitTimeLo, hi = g_fitTimeHi;
-    const int want = g_fitWant;
-    auto isTime = [lo, hi](uint32_t t) { return t >= lo && t <= hi; };
-    auto okFloat = [](uint32_t u) {
-        float f;
-        memcpy(&f, &u, 4);
-        return u == 0 || (std::isfinite(f) && f > -1000.f && f < 1000.f);
-    };
-    __try {
-        for (size_t i = 1; i + 28 < n && k < cap; ++i) {
-            // 4-byte fields after the character id: S+4 body-type id (muscle*4 + fat, 16+ enhanced), S+8 fat level,
-            // S+12 pending change -1/0/+1, S+16 float, S+20 muscle level (script 000069 func_257bea), S+24..+32 counters (not
-            // always 0: Jason's +32 was 1, and his record was never found for it), S+44 a meter that goes past 100 with the muscle at its
-            // top (130 and 115 seen)
-            const uint32_t id = p[i], F = p[i + 1], pend = p[i + 2], M = p[i + 4];
-            if ((p[i - 1] == kLuciaHash || p[i - 1] == kJasonHash) && F <= 3 && M <= 4 && id <= 20 && (id == M * 4 + F || id >= 16) &&
-                (want < 0 || F == uint32_t(want)) && (pend == 0 || pend == 1 || pend == 0xFFFFFFFFu) && okFloat(p[i + 3]) &&
-                p[i + 5] < 100000 && p[i + 6] < 100000 && p[i + 7] < 1000 && p[i + 8] < 1000 && p[i + 9] < 1000 && p[i + 10] < 1000 && p[i + 11] < 1000 &&
-                isTime(p[i + 12])) {
-                out[k++] = {uintptr_t(p + i), 4, p[i - 1]};
-                continue;
+// The script keeps an object per character: its character hash, 8 bytes on its owner id (the one its statistics are
+// reported for), and 68 bytes after the hash (its field 72) a pointer to the record's object, S-8, whose first field is the
+// character hash again. Two constants and a pointer back: nothing is judged by the record's values. (Up to 0.28.0 the
+// record was looked for by what it held, and two of those guesses were wrong.)
+constexpr uint32_t kOwner[2] = {0x25350E5Cu, 0xB3634B85u};  // Jason, Lucia
+static_assert(JASON == 0 && LUCIA == 1, "kOwner's order");
+// Places in p[0..n) with a character hash and its owner id two fields on. A page that can't be read is passed over.
+size_t scanPairs(const uint32_t* p, size_t n, uintptr_t* out, size_t cap) {
+    size_t k = 0, i = 0;
+    while (i + 2 < n && k < cap) {
+        __try {
+            for (; i + 2 < n && k < cap; ++i) {
+                const uint32_t v = p[i];
+                if ((v == kLuciaHash && p[i + 2] == kOwner[LUCIA]) || (v == kJasonHash && p[i + 2] == kOwner[JASON])) out[k++] = uintptr_t(p + i);
             }
-            const uint32_t L = p[i];
-            if (L > 3 || p[i + 1] != L || (want >= 0 && L != uint32_t(want))) continue;
-            // 8-byte slots (not seen in game; kept off unless the id is there too)
-            if (i >= 2 && (p[i - 2] == kLuciaHash || p[i - 2] == kJasonHash) && ((uintptr_t(p + i)) & 7) == 0 && p[i + 1] == 0 && p[i + 2] == L && p[i + 3] == 0 && p[i + 4] == 0 && p[i + 5] == 0 &&
-                okFloat(p[i + 6]) && p[i + 8] == 0 && p[i + 10] == 0 && p[i + 12] == 0 && p[i + 14] == 0 && p[i + 22] < 1000 && isTime(p[i + 24]))
-                out[k++] = {uintptr_t(p + i), 8, p[i - 2]};
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            const uintptr_t next = (uintptr_t(p + i + 2) & ~uintptr_t(0xFFF)) + 0x1000;  // p[i] or p[i + 2] faulted
+            i = std::max(i + 1, size_t((next - uintptr_t(p)) / 4));
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
-    return k;
-}
-// qwords in p[0..n) equal to one of tv: where (at) and which (ti)
-size_t scanPtrs(const uint64_t* q, size_t n, const uintptr_t* tv, size_t tn, uintptr_t* at, size_t* ti, size_t cap) {
-    size_t k = 0;
-    __try {
-        for (size_t i = 0; i < n && k < cap; ++i) {
-            const uint64_t v = q[i];
-            if (v < 0x10000 || v > 0x7FFFFFFFFFFFull) continue;
-            for (size_t t = 0; t < tn; ++t)
-                if (v == tv[t]) { at[k] = uintptr_t(q + i), ti[k] = t, ++k; break; }
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     return k;
 }
 // ---- the live fitness record: the game's own level, held at High ------------------------------------------------
 // S: the record (S+0 character hash, +4 body-type id, +8 fat level, +12 pending -1/0/+1, +20 muscle level), the
 // fields of a script object whose 8-byte header is at S-8; the character object's field 72 points at S-8. Found by a
-// background scan (finder + pointer check) after the start and after every load; checked every second.
+// background search after the start and after every load; checked every second.
 constexpr int kHigh = 2;
 constexpr uint32_t kFatLevelStat = 0x9C0E774Cu;  // the fitness script's fat level report (0..3)
 struct LiveRec { volatile uintptr_t S = 0; uint64_t header = 0; };
@@ -1204,15 +1170,32 @@ bool g_convert[2] = {false, false};   // a Max -> High step staged by the mod (s
 double g_findAt = 4.0;                // when to look next (g_now)
 volatile LONG g_findBusy = 0, g_findDone = 0, g_findStop = 0;
 HANDLE g_findThread = nullptr;
-struct FindOut { uintptr_t S[2]; uint64_t header[2]; size_t hits; DWORD ms; bool byHint; } g_findOut;
-// The script heap a record was last found in is looked through first (kept in state.ini): a fraction of a second against
-// many for the whole process, which is only searched when that finds nothing.
+// objects: character objects seen; bad: those whose record doesn't look like one (badAt/badF: the last such); where: 1 the
+// script heap, 2 near the last place, 3 all memory; heap: what the game's pointer to the script heap holds.
+struct FindOut {
+    uintptr_t S[2];
+    uint64_t header[2];
+    uint32_t time[2];
+    size_t objects, bad;
+    uintptr_t badAt, heap;
+    uint32_t badF[6];
+    uint64_t bytes, skipped;
+    DWORD ms;
+    int where;
+} g_findOut;
+// The script heap: the game keeps a pointer to it (1.0.2.1; the records were 1.3 MB on from it, in one region of 13 MB).
+constexpr uint32_t kScriptHeap = 0x098C41B0;
+constexpr uintptr_t kHeapBack = 4u << 20, kHeapOn = 64u << 20;
+// The script heap is looked through first, then the neighbourhood of where a record last was (kept in state.ini): a
+// fraction of a second against many for the whole process, which is only searched when those find nothing.
 uintptr_t g_findHint = 0;  // (declared extern above)
 constexpr uintptr_t kNear = 256u << 20;
 int g_findWho = -1;                   // whose record is wanted: the played character's
 int g_findFails = 0;
+double g_fullAt = 0;                  // before this only the script heap is looked through (g_now)
+bool g_findFull = false;              // the running search: all of it
 
-int ownerWho(uint32_t ch) { return ch == 0xB3634B85u ? LUCIA : ch == 0x25350E5Cu ? JASON : -1; }
+int ownerWho(uint32_t ch) { return ch == kOwner[LUCIA] ? LUCIA : ch == kOwner[JASON] ? JASON : -1; }
 bool recRead(uintptr_t S, uint32_t* f, int n, uint64_t* header) {
     __try {
         for (int i = 0; i < n; ++i) f[i] = reinterpret_cast<const volatile uint32_t*>(S)[i];
@@ -1243,50 +1226,63 @@ bool recOk(int w, uint32_t* f) {
 // The scans go in pieces: a memory region can be gigabytes, and an unload has to wait for this thread (a scan that only
 // looked at g_findStop between regions outlived the 10 s wait, and the module was unloaded under it).
 constexpr size_t kPiece = 8u << 20;
-void findIn(uintptr_t lo, uintptr_t hi, FindOut& out) {
-    std::vector<FitHit> hits, buf(256);
+// A character object's record: into out if it is one (of two, the one with the later time).
+void takeObject(uintptr_t at, FindOut& out) {
+    uint32_t hash = 0;
+    if (!peek(at, &hash, 4)) return;
+    const int w = hash == kJasonHash ? JASON : LUCIA;
+    ++out.objects;
+    uint32_t f[14] = {};
+    for (int off : {68, 76}) {  // 76: the older layout looked for, never seen since
+        uint64_t p = 0, header = 0;
+        if (!peek(at + off, &p, 8) || p < 0x10000 || p > 0x7FFFFFFFFFFFull || (p & 3)) continue;
+        const uintptr_t S = uintptr_t(p) + 8;
+        if (!recRead(S, f, 14, &header) || f[0] != hash) continue;
+        if (f[1] > 20 || f[2] > 3 || f[5] > 4 || !(f[3] == 0 || f[3] == 1 || f[3] == 0xFFFFFFFFu)) {  // as recOk()
+            ++out.bad, out.badAt = S;
+            memcpy(out.badF, f, sizeof out.badF);
+            return;
+        }
+        if (!out.S[w] || f[13] >= out.time[w]) out.S[w] = S, out.header[w] = header, out.time[w] = f[13];
+        return;
+    }
+}
+// [lo, hi). slow: memory that isn't cached too (reading it takes far longer; some graphics memory is such).
+void findIn(uintptr_t lo, uintptr_t hi, bool slow, FindOut& out) {
+    constexpr size_t kPage = 0x1000, kPages = kPiece / kPage;
+    std::vector<PSAPI_WORKING_SET_EX_INFORMATION> ws;
     uintptr_t a = lo;
     MEMORY_BASIC_INFORMATION mi{};
-    while (!g_findStop && a < hi && VirtualQuery(reinterpret_cast<void*>(a), &mi, sizeof mi) && hits.size() < 64) {
-        const uintptr_t end = uintptr_t(mi.BaseAddress) + mi.RegionSize, base = std::max(uintptr_t(mi.BaseAddress), lo), size = std::min(end, hi) - base;
-        if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & (PAGE_GUARD | PAGE_NOCACHE | PAGE_WRITECOMBINE))) {
-            constexpr size_t kOver = 64 * 4;  // a record across two pieces: found in the first (it looks 28 fields ahead, 2 back)
-            for (size_t o = 0; o < size && !g_findStop; o += kPiece) {
-                const size_t from = o ? o - 8 : 0, to = std::min(size, o + kPiece + kOver);
-                const size_t got = scanFit(reinterpret_cast<const uint32_t*>(base + from), (to - from) / 4, buf.data(), buf.size());
-                for (size_t i = 0; i < got; ++i) {
-                    bool dup = buf[i].stride != 4;
-                    for (size_t j = hits.size(); j-- > 0 && !dup;) dup = hits[j].a == buf[i].a;
-                    if (!dup) hits.push_back(buf[i]);
+    auto look = [&](uintptr_t from, uintptr_t to, uintptr_t end) {
+        uintptr_t at[64];
+        out.bytes += to - from;
+        const size_t got = scanPairs(reinterpret_cast<const uint32_t*>(from), (std::min(to + 8, end) - from) / 4, at, 64);  // + 8: a pair across two pieces
+        for (size_t i = 0; i < got; ++i) takeObject(at[i], out);
+    };
+    while (!g_findStop && a < hi && VirtualQuery(reinterpret_cast<void*>(a), &mi, sizeof mi)) {
+        const uintptr_t end = uintptr_t(mi.BaseAddress) + mi.RegionSize, from = std::max(uintptr_t(mi.BaseAddress), lo), to = std::min(end, hi);
+        const bool rw = mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) &&
+                        !(mi.Protect & PAGE_GUARD);
+        if (rw && !slow && (mi.Protect & (PAGE_NOCACHE | PAGE_WRITECOMBINE))) out.skipped += to - from;
+        else if (rw)
+            for (uintptr_t p = from; p < to && !g_findStop; p += kPiece) {
+                const uintptr_t pe = std::min(p + kPiece, to);
+                if (mi.Type == MEM_PRIVATE) { look(p, pe, to); continue; }
+                // Shared memory: only the pages that are in use. Reading one that never was makes the system fill it, and the
+                // layer holds two blocks of 16 GB: a search through them took the process from 15 to 47 GB.
+                const size_t n = std::min(kPages, size_t((pe - p + kPage - 1) / kPage));
+                ws.assign(n, {});
+                for (size_t i = 0; i < n; ++i) ws[i].VirtualAddress = reinterpret_cast<void*>(p + i * kPage);
+                if (!K32QueryWorkingSetEx(GetCurrentProcess(), ws.data(), DWORD(n * sizeof ws[0]))) { out.skipped += pe - p; continue; }
+                for (size_t i = 0; i < n;) {
+                    size_t j = i;
+                    const bool in = ws[i].VirtualAttributes.Valid;
+                    while (j < n && bool(ws[j].VirtualAttributes.Valid) == in) ++j;
+                    // (no look past the last page in use: the next one may never have been)
+                    if (in) look(p + i * kPage, std::min(p + j * kPage, pe), j < n ? p + j * kPage : pe);
+                    i = j;
                 }
             }
-        }
-        if (end <= a) break;
-        a = end;
-    }
-    out.hits = hits.size();
-    std::vector<uintptr_t> tv;
-    for (auto& h : hits) tv.push_back(h.a - 4 - 8);  // S-8: where the character object's field 72 points
-    a = lo;
-    while (!g_findStop && !tv.empty() && a < hi && VirtualQuery(reinterpret_cast<void*>(a), &mi, sizeof mi)) {
-        const uintptr_t end = uintptr_t(mi.BaseAddress) + mi.RegionSize, base = std::max(uintptr_t(mi.BaseAddress), lo), size = std::min(end, hi) - base;
-        if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & (PAGE_GUARD | PAGE_NOCACHE | PAGE_WRITECOMBINE))) {
-            for (size_t o = 0; o < size && !g_findStop; o += kPiece) {
-            uintptr_t at[64];
-            size_t ti[64];
-            const size_t got = scanPtrs(reinterpret_cast<const uint64_t*>(base + o), std::min(kPiece, size - o) / 8, tv.data(), tv.size(), at, ti, 64);
-            for (size_t j = 0; j < got; ++j) {
-                const FitHit& h = hits[ti[j]];
-                uint32_t c1 = 0, c2 = 0;
-                peek(at[j] - 68, &c1, 4);
-                peek(at[j] - 76, &c2, 4);
-                if (c1 != h.who && c2 != h.who) continue;
-                const int w = h.who == kJasonHash ? JASON : LUCIA;
-                out.S[w] = h.a - 4;
-                peek(out.S[w] - 8, &out.header[w], 8);
-            }
-            }
-        }
         if (end <= a) break;
         a = end;
     }
@@ -1296,10 +1292,15 @@ DWORD findWork() {
     const int who = g_findWho;
     const uintptr_t hint = g_findHint & ~uintptr_t(0xFFFF);
     FindOut out{};
-    if (hint > kNear) findIn(hint - kNear, hint + kNear, out), out.byHint = true;
-    if (!g_findStop && (who < 0 || !out.S[who])) {
+    auto done = [&] { return g_findStop || (who >= 0 && out.S[who]); };
+    if (rd(g_base + kScriptHeap, out.heap) && out.heap > kHeapBack + 0x10000 && out.heap < 0x7FFFFFFFFFFFull)
+        findIn((out.heap & ~uintptr_t(0xFFFF)) - kHeapBack, out.heap + kHeapOn, true, out), out.where = 1;
+    if (!done() && g_findFull && hint > kNear) findIn(hint - kNear, hint + kNear, false, out), out.where = 2;
+    if (!done() && g_findFull) {
+        const uintptr_t heap = out.heap;
         out = FindOut{};
-        findIn(0x10000, UINTPTR_MAX, out);
+        out.heap = heap;
+        findIn(0x10000, 0x7FFFFFFF0000ull, false, out), out.where = 3;
     }
     out.ms = GetTickCount() - t0;
     if (!g_findStop) {
@@ -1344,14 +1345,11 @@ void liveInvalidate(double delay) {
     g_convert[0] = g_convert[1] = false;
     g_findFails = 0;
     g_findAt = g_now + delay;
+    g_fullAt = g_findAt + 10.0;  // the heap alone for a while: the script may not have made its objects yet
 }
 void liveStartFind() {
     if (g_findBusy || findRunning()) return;
-    const int now = CLOCK::VI_GET_CLOCK_EPOCH_SECONDS();  // the record's time must be near the game clock
-    if (now < 1000000000) return;
-    g_fitTimeLo = uint32_t(now) - 60u * 86400u;
-    g_fitTimeHi = uint32_t(now) + 86400u;
-    g_fitWant = -1;
+    g_findFull = g_now >= g_fullAt;
     if (g_findThread) CloseHandle(g_findThread), g_findThread = nullptr;
     findLaunch();
 }
@@ -1407,6 +1405,107 @@ int32_t holdReport(uint32_t ch, int32_t value) {
     return value;
 }
 
+// ---- Lucia's training montage (script 000432) ----
+// The mission sets her body type by day: fat to Low in the montage's first scene (from Max by way of Medium), the muscle
+// level by level to Max, Enhanced (id 16, Low fat only) in its last. Recorded twice, steroids taken and declined
+// (research/steroids): 16 scenes follow the first, each in other clothes, put on at the very cut; the waits between are the
+// player's exercises. So the clothes are the clock: her stage is kept as the game takes her fat, then goes down evenly with
+// every outfit, whatever stage and muscle she began with, and is Low with Enhanced.
+// Nights don't come here: with stages added, holdReport() keeps the level.
+struct Seen { uintptr_t S = 0; int level = 0, muscle = 0, id = 0; double changed = 0; };
+struct Story { bool on = false; int level = 0, muscle = 0, extra = 0, total = 0, scenes = 0, now = 0; double at = 0, done = -1e9; };
+Seen g_seen;
+Story g_story;
+bool g_cutscene = false;      // one is playing
+double g_outfitAt = -1e9;     // when her clothes last changed
+Seen g_rise;                  // what she was before a muscle step in a cutscene, at .changed: with other clothes within a second, the montage
+constexpr int kScenes = 16, kEnhancedId = 16;
+constexpr double kSceneGap = 0.5, kStoryIdle = 1800.0, kStoryUndo = 900.0, kLiftAfter = 300.0;
+void storyForget() { g_seen = g_rise = Seen{}, g_story = Story{}; }
+// The stage after the scenes so far, told on top of the game's own level.
+void storySet(State& st, int level, const char* why) {
+    Story& t = g_story;
+    const int stage = int(std::lround(double(t.total) * (kScenes - t.scenes) / kScenes)), extra = std::max(0, stage - level);
+    if (extra != st.extra) g_dirty = true;
+    logf("Lucia: story weight loss, scene %d of %d (%s): %s", t.scenes, kScenes, why, kStageName[std::min(kStages - 1, level + extra)]);
+    st.extra = t.now = extra, st.vanilla = level, t.at = g_now;
+    if (t.scenes >= kScenes) t.on = false, t.done = g_now;
+}
+void storyBegin(State& st, const Seen& was, int level) {
+    g_story = Story{true, was.level, was.muscle, st.extra, std::min(kStages - 1, was.level + st.extra), 0, st.extra, g_now, -1e9};
+    g_rise = Seen{};
+    storySet(st, level, "the montage begins");
+}
+// She wears something else than before (her body's own kit left out).
+void storyOutfit() {
+    const bool next = g_now - g_outfitAt > kSceneGap;
+    g_outfitAt = g_now;
+    Story& t = g_story;
+    if (!t.on && g_rise.S && g_now - g_rise.changed < 1.0 && g_enabled && g_storyOn && g_st[LUCIA].extra > 0) {
+        storyBegin(g_st[LUCIA], g_rise, g_seen.level);
+        return;
+    }
+    if (!t.on || !next || g_now - t.at <= kSceneGap || !g_enabled || !g_storyOn) return;
+    State& st = g_st[LUCIA];
+    if (st.extra != t.now) { t = Story{}; return; }  // changed by hand meanwhile: left alone
+    ++t.scenes;
+    storySet(st, g_seen.level, "outfit");
+}
+// f: her record, just read.
+void storyTick(const uint32_t* f) {
+    State& st = g_st[LUCIA];
+    const int level = int(f[2]), muscle = int(f[5]), id = int(f[1]);
+    if (f[3] != 0 || (id != kEnhancedId && id != muscle * 4 + level) || g_candidate >= 0) return;  // being changed, or a load to be decided
+    const Seen was = g_seen;
+    const uintptr_t S = g_rec[LUCIA].S;
+    const bool same = was.S == S, changed = same && (was.level != level || was.muscle != muscle || was.id != id);
+    g_seen = {S, level, muscle, id, same && !changed ? was.changed : g_now};
+    if (!same || !g_enabled) {
+        g_story = Story{};
+        return;
+    }
+    Story& t = g_story;
+    if (!g_storyOn) {
+        t = Story{};
+        // Her fat is kept. From its Low the game never takes weight, so once she isn't Enhanced and the story is over, the same
+        // stage is told with the game's level at High (or as near as it goes).
+        if (id != kEnhancedId && level == 0 && st.extra > 0 && g_now - g_seen.changed > kLiftAfter) {
+            const int to = std::min(int(kHigh), st.extra);
+            if (recPut(S + 8, uint32_t(to)) && recPut(S + 4, uint32_t(muscle * 4 + to))) {
+                logf("Lucia: the game's level put from Low to %s, added stages %d -> %d (same stage)", kVanillaName[to], st.extra, st.extra - to);
+                st.extra -= to, st.vanilla = to, g_dirty = true;
+                g_seen = {S, to, muscle, muscle * 4 + to, g_now};
+            }
+        }
+        return;
+    }
+    if (!changed) {
+        if (t.on && g_now - t.at > kStoryIdle) t = Story{};
+        return;
+    }
+    // the mission begun again without a load: back to what she had
+    if (level >= was.level && muscle <= was.muscle && level == t.level && muscle == t.muscle && t.extra > 0 && (t.on || g_now - t.done < kStoryUndo)) {
+        if (st.extra == t.now) {
+            logf("Lucia: the story went back to its start: added stages %d -> %d", st.extra, t.extra);
+            st.extra = t.extra, g_dirty = true;
+        }
+        t = Story{};
+        return;
+    }
+    if (t.on && st.extra != t.now) t = Story{};  // changed by hand meanwhile: left alone
+    if (st.extra > 0 && id == kEnhancedId && was.id != kEnhancedId) {
+        if (!t.on) t = Story{true, was.level, was.muscle, st.extra, 0, 0, st.extra, g_now, -1e9};
+        t.scenes = kScenes;
+        storySet(st, level, "Enhanced");
+    } else if (t.on) {
+        if (level != was.level) storySet(st, level, "the game's fat level");  // the same stage, told from the new level
+    } else if (st.extra > 0 && g_cutscene && (level < was.level || (muscle > was.muscle && g_now - g_outfitAt < 1.0))) {
+        storyBegin(st, was, level);
+    } else if (g_cutscene && muscle > was.muscle) {
+        g_rise = was, g_rise.changed = g_now;
+    }
+}
+
 // Every tick: results of the background scan, the records checked, the level read, old saves at Max converted.
 void liveTick(int who) {
     while (g_holdTail < g_holdHead) {
@@ -1428,29 +1527,44 @@ void liveTick(int who) {
         const FindOut& o = g_findOut;
         for (int w = 0; w < 2; ++w)
             if (o.S[w]) g_rec[w].S = o.S[w], g_rec[w].header = o.header[w];
-        logf("fitness records: Lucia %s, Jason %s (%zu candidates, %.1f s, %s)", o.S[LUCIA] ? "found" : "not found",
-             o.S[JASON] ? "found" : "not found", o.hits, o.ms / 1000.0, o.byHint ? "where it was last time" : "all memory searched");
         const int w = g_findWho;
-        if (w >= 0 && g_rec[w].S) {
+        const bool got = w >= 0 && g_rec[w].S;
+        static const char* const kWhere[] = {"nowhere", "the script heap", "where it was last time", "all memory"};
+        if (got || g_findFull) {
+            logf("Game Record: Lucia %s, Jason %s (%zu objects, %.2f s, looked in %s: %.0f MB, %.0f MB left out; heap %llX)", o.S[LUCIA] ? "found" : "not found",
+                 o.S[JASON] ? "found" : "not found", o.objects, o.ms / 1000.0, kWhere[o.where], o.bytes / 1048576.0, o.skipped / 1048576.0, (unsigned long long)o.heap);
+            if (o.bad)
+                logf("Game Record: %zu objects with a record that doesn't look like one, the last at %llX: %08X %u %u %d %08X %u", o.bad, (unsigned long long)o.badAt,
+                     o.badF[0], o.badF[1], o.badF[2], int(o.badF[3]), o.badF[4], o.badF[5]);
+        }
+        if (got) {
             if (g_findHint != g_rec[w].S) g_findHint = g_rec[w].S, g_dirty = true;
             g_findFails = 0;
-        } else {  // not there (yet): less and less often
+        } else {  // not there (yet): the heap again soon, everything less and less often
             static const double kAgain[] = {30, 60, 120, 300, 600};
-            g_findAt = g_now + kAgain[std::min(g_findFails++, 4)];
+            g_findAt = g_now + 5.0;
+            if (g_findFull) g_fullAt = g_now + kAgain[std::min(g_findFails++, 4)];
         }
     }
     if (who < 0) return;
     static double checkAt = 0;
+    if (uint32_t f[6]; who == LUCIA && g_seen.S && g_seen.S == g_rec[LUCIA].S && recOk(LUCIA, f) && f[3] == 0 &&
+                       (int(f[2]) != g_seen.level || int(f[5]) != g_seen.muscle || int(f[1]) != g_seen.id))
+        checkAt = 0;  // set by the story: at once, so the cut doesn't show the game's body first
     if (g_now < checkAt) return;
     checkAt = g_now + 1.0;
     bool missing = false;
     for (int w = 0; w < 2; ++w) {
         uint32_t f[6];
-        if (!g_rec[w].S) { missing = missing || w == who; continue; }
+        if (!g_rec[w].S) {
+            if (w == LUCIA) storyForget();
+            missing = missing || w == who;
+            continue;
+        }
         if (!recOk(w, f)) {
             logf("%s: fitness record gone (a load?): looking again", whoName(w));
             g_rec[w].S = 0;
-            if (w == who) missing = true, g_findFails = 0;
+            if (w == who) missing = true, g_findFails = 0, g_findAt = std::min(g_findAt, g_now + 4.0), g_fullAt = g_now + 14.0;
             continue;
         }
         State& st = g_st[w];
@@ -1466,6 +1580,7 @@ void liveTick(int who) {
             st.vanilla = lv;
             g_dirty = true;
         }
+        if (w == LUCIA) storyTick(f);
         // a save from before 0.5 at Max: one step down staged for the night, its level kept as an added stage
         if (g_enabled && f[2] == uint32_t(kVanillaMax) && f[3] == 0 && !g_convert[w] && recPut(g_rec[w].S + 12, 0xFFFFFFFFu)) {
             g_convert[w] = true;
@@ -1473,7 +1588,7 @@ void liveTick(int who) {
         }
     }
     // One search per load or change of character; the other one's record is found when it is played.
-    if (missing && who != g_findWho) g_findFails = 0, g_findAt = std::min(g_findAt, g_now + 4.0);
+    if (missing && who != g_findWho) g_findFails = 0, g_findAt = std::min(g_findAt, g_now + 4.0), g_fullAt = std::min(g_fullAt, g_now + 14.0);
     if (missing && !g_findBusy && !findRunning() && g_now >= g_findAt) {
         g_findWho = who;
         g_findAt = g_now + 60.0;
@@ -4075,6 +4190,23 @@ void clothesRows();
 void editTick(int who);
 bool g_hookTried = false, g_attrTried = false;
 DWORD g_tickThread = 0;  // the game's script thread
+// What Lucia wears: looked at on every tick in a cutscene or the montage, else now and then, to know what it was.
+void outfitTick(int who, uintptr_t ped) {
+    constexpr uint32_t kBodyKit = 0x1E047664u;  // her body's kit by muscle and fat: no clothes
+    static uintptr_t lastPed = 0;
+    static uint64_t last = 0;
+    static double nextAt = 0;
+    if (who != LUCIA || !g_storyOn) { g_cutscene = false, lastPed = 0; return; }
+    g_cutscene = vh::invoke<BOOL>(0x5729033625EDA6F2ull) != 0;  // ANIMSCENE::_IS_CUTSCENE_PLAYING
+    if (!g_cutscene && !g_story.on && g_now < nextAt) return;
+    nextAt = g_now + 0.5;
+    uint64_t sum = 0;
+    for (const auto& w : cfit::wornBy(ped))
+        if (w.cat != kBodyKit) sum += (uint64_t(w.cat) << 32 | w.item) * 0x9E3779B97F4A7C15ull ^ w.item;  // in any order
+    if (!sum) return;
+    if (ped == lastPed && sum != last) storyOutfit();
+    lastPed = ped, last = sum;
+}
 void tick(void*, double dt) {
     g_tickThread = GetCurrentThreadId();
     menuTickOver();
@@ -4134,6 +4266,7 @@ void tick(void*, double dt) {
     if (g_attrHooked) drainAttr();
     drainWeights();
     rowTick();
+    outfitTick(who, ped);
     liveTick(who);
     namesTick(who);
     const uintptr_t store = storeOf(ped);
@@ -4259,6 +4392,7 @@ void onLose(void*) {
 void onResetExtra(void*) { g_st[menuWho()].extra = 0, g_dirty = true; }
 void onEnabled(void*, int32_t v) { g_enabled = v != 0; }
 void onNames(void*, int32_t v) { g_namesOn = v != 0; }
+void onStory(void*, int32_t v) { g_storyOn = v != 0; }
 void onPreview(void*, int32_t v) { g_preview = v != 0; }
 void onFit(void*, int32_t v) { cfit::g_on = v != 0; }
 void txtFit(void*, char* o, uint32_t n) {
@@ -4554,7 +4688,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "%s", WS_ID);
     snprintf(out->name, sizeof out->name, "Heavy Weight");
-    snprintf(out->version, sizeof out->version, "0.27.3");
+    snprintf(out->version, sizeof out->version, "0.28.1");
     return KEROSENE_OK;
 }
 
@@ -4588,7 +4722,9 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     const KeroItem bp = api->add_toggle(c, page, "Belly Physics", "The belly swings as the body moves, and the clothes over it too: nothing at the game's own sizes, more with every stage (how much: Body Shapes). Needs Clothes Fit on.", 1, onBelly, nullptr);
     const KeroItem hp = api->add_toggle(c, page, "Arms Avoid Hips", "Each arm is pushed softly off its own hip, butt and thigh when they come too close. How close they may come: "
                                         "Body Shapes. Needs Clothes Fit on.", 1, onHips, nullptr);
-    for (KeroItem i : {en, nm, cf, bp, hp}) api->item_set_saved(c, i, 1);
+    const KeroItem sw = api->add_toggle(c, page, "Story Weight Loss", "In the mission where Lucia trains, the game takes her fat and builds her muscle: on, the added stages go too, "
+                                        "a little with every scene. Off, she keeps them.", 1, onStory, nullptr);
+    for (KeroItem i : {en, nm, cf, bp, hp, sw}) api->item_set_saved(c, i, 1);
     makePages(c, page);
     api->add_info(c, page, "Clothes Fit Now", "How far clothes are moved off the body now (the furthest point), and the shoulder width added.", txtFit, nullptr);
     const KeroMenu clothes = api->menu_create(c, "Heavy Weight Clothes");
@@ -4645,7 +4781,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     const bool early = !g_patched.empty();
     if (hookSaves()) logf("save watch: %d import(s) of CreateFileW in the layer hooked%s", int(g_patched.size()), early ? " since the plugin was loaded" : "");
     else logf("save watch: CreateFileW import not found: stages are not kept per save");
-    logf("Heavy Weight 0.27.3 started (data: %s)", dir);
+    logf("Heavy Weight 0.28.1 started (data: %s)", dir);
     return KEROSENE_OK;
 }
 
