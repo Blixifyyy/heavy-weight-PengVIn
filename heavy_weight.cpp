@@ -32,9 +32,18 @@
 #include "kerosene_addon.h"
 #include "natives.h"
 
+#ifdef PENGVIN_NATIVE
+// Built as a native PengVIn mod (Linux): pengvin/compat.h stands in for the Win32 calls, HW_TRY for structured exception
+// handling, and pengvin/host.inc for Kerosene and ViceHook (build.sh).
+#include "compat.h"
+#else
 #include <windows.h>
 #include <intrin.h>
 #include <tlhelp32.h>
+#define HW_TRY __try
+#define HW_EXCEPT __except (EXCEPTION_EXECUTE_HANDLER)
+#define HW_SEP "\\"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -302,7 +311,7 @@ bool g_bodyDirty[2] = {};  // to be written
 struct Shipped { const char* file; const char* old; };
 const Shipped kShipped[2] = {{"jason_default.ini", "jason_fat_max.ini"}, {"lucia_apple.ini", "lucia_fat_max.ini"}};
 void shapesChanged();  // (the clothes' part binds again, the pause menu's weights follow)
-std::string bodyFile(int who) { return g_dir + "presets\\" + whoKey(who) + "_14.ini"; }
+std::string bodyFile(int who) { return g_dir + "presets" HW_SEP + whoKey(who) + "_14.ini"; }
 bool fileVals(const std::string& path, int who, Vals& v, std::string* name = nullptr) {
     bool ok = false;
     const auto kv = readIni(path, &ok);
@@ -317,7 +326,7 @@ void loadShapes() {
         if (!fileVals(bodyFile(w), w, v)) {
             from = "default";
             if (fileVals(g_dir + kShipped[w].old, w, v)) oldCap(v, w);
-            else if (!fileVals(g_dir + "defaults\\" + kShipped[w].file, w, v)) logf("shape file missing: defaults\\%s", kShipped[w].file);
+            else if (!fileVals(g_dir + "defaults" HW_SEP + kShipped[w].file, w, v)) logf("shape file missing: defaults\\%s", kShipped[w].file);
         }
         g_body[w].v = v, g_body[w].s = compile(v, w), g_bodyDirty[w] = false;
         const ShapeFile& s = g_body[w].s;
@@ -366,11 +375,11 @@ struct Default { std::string name; Vals v; };
 std::vector<Default> listDefaults(int who) {
     std::vector<Default> out;
     WIN32_FIND_DATAA fd{};
-    const HANDLE h = FindFirstFileA((g_dir + "defaults\\*.ini").c_str(), &fd);
+    const HANDLE h = FindFirstFileA((g_dir + "defaults" HW_SEP "*.ini").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return out;
     do {
         Default d;
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !fileVals(g_dir + "defaults\\" + fd.cFileName, who, d.v, &d.name)) continue;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !fileVals(g_dir + "defaults" HW_SEP + fd.cFileName, who, d.v, &d.name)) continue;
         if (d.name.empty()) {  // lucia_very_round.ini -> Very Round
             std::string n = fd.cFileName;
             n = n.substr(0, n.rfind('.'));
@@ -507,10 +516,10 @@ bool waitOut(volatile LONG& n) {
     return n <= 0;
 }
 bool peek(uintptr_t a, void* out, size_t n) {
-    __try {
+    HW_TRY {
         memcpy(out, reinterpret_cast<const void*>(a), n);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
         return false;
     }
 }
@@ -543,17 +552,17 @@ bool gameOk() {
 
 uintptr_t guardedResolve(uint64_t a, uint64_t b) {
     alignas(16) uint64_t ref[2] = {a, b};
-    __try {
+    HW_TRY {
         return reinterpret_cast<uintptr_t(__fastcall*)(const void*)>(g_base + kResolveRva)(ref);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
         g_fault = true;
         return 0;
     }
 }
 uintptr_t guardedEntity(uint32_t id) {
-    __try {
-        return reinterpret_cast<uintptr_t (*)(uint32_t)>(g_base + kEntityFromId)(id);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    HW_TRY {
+        return reinterpret_cast<uintptr_t(__fastcall*)(uint32_t)>(g_base + kEntityFromId)(id);
+    } HW_EXCEPT {
         g_fault = true;
         return 0;
     }
@@ -561,10 +570,10 @@ uintptr_t guardedEntity(uint32_t id) {
 thread_local bool t_ours = false;  // inside one of our own setter calls (the setter log skips them)
 void* g_setTarget = nullptr;        // what our calls go to: the setter, or its trampoline once it is hooked
 bool guardedSetRaw(uintptr_t store, uint32_t id, float v) {
-    __try {
-        reinterpret_cast<void (*)(uintptr_t, uint32_t, float)>(g_setTarget ? g_setTarget : reinterpret_cast<void*>(g_base + kSetParam))(store, id, v);
+    HW_TRY {
+        reinterpret_cast<void(__fastcall*)(uintptr_t, uint32_t, float)>(g_setTarget ? g_setTarget : reinterpret_cast<void*>(g_base + kSetParam))(store, id, v);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
         g_fault = true;
         return false;
     }
@@ -828,14 +837,23 @@ void classify(int who) {
 // "1" (its header, read for the load menu). Reading blob 0 is a load; creating a file in the folder is a save. Opened without
 // the right to read it, blob 0 is only looked up for its size: Vodka does that to every slot whenever the saves are listed.
 // vodka.exe opens them with kernel32 CreateFileW, so its import of it is pointed here.
-using CreateFileWFn = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
-CreateFileWFn g_realCreateFileW = nullptr;
-std::vector<void**> g_patched;
-volatile LONG g_inHook = 0;
 CRITICAL_SECTION g_evLock;
 bool g_evLockInit = false;
 struct SaveEvent { bool load; int slot; ULONGLONG t; };  // t: the real time, as the ticks stop in the pause menu
 std::vector<SaveEvent> g_events;
+void pushSaveEvent(bool load, int slot) {
+    EnterCriticalSection(&g_evLock);
+    if (g_events.size() >= 64) g_events.erase(g_events.begin());  // (the last ones count)
+    g_events.push_back({load, slot, GetTickCount64()});
+    LeaveCriticalSection(&g_evLock);
+}
+#ifdef PENGVIN_NATIVE
+#include "saves.inc"  // PengVIn keeps the saves itself: its folders are watched with inotify
+#else
+using CreateFileWFn = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
+CreateFileWFn g_realCreateFileW = nullptr;
+std::vector<void**> g_patched;
+volatile LONG g_inHook = 0;
 
 int slotOf(const wchar_t* path) {
     const wchar_t* s = wcsstr(path, L"\\saves\\");
@@ -861,10 +879,7 @@ void noteFile(const wchar_t* path, DWORD access, DWORD disp) {
     const bool reading = (access & (GENERIC_READ | GENERIC_ALL | FILE_READ_DATA)) != 0;
     const bool load = !writing && reading && wcscmp(leaf, L"0") == 0;
     if (!writing && !load) return;
-    EnterCriticalSection(&g_evLock);
-    if (g_events.size() >= 64) g_events.erase(g_events.begin());  // (the last ones count)
-    g_events.push_back({load, slot, GetTickCount64()});
-    LeaveCriticalSection(&g_evLock);
+    pushSaveEvent(load, slot);
 }
 HANDLE WINAPI hookCreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
     InterlockedIncrement(&g_inHook);
@@ -913,6 +928,7 @@ void unhookSaves() {
     g_patched.clear();
     if (!waitOut(g_inHook)) pinModule("a file call is still inside the save hook");
 }
+#endif
 
 // Each slot's stages: saves.ini, "<slot>.<who>=<vanilla>,<extra>".
 std::map<int, std::pair<int, int>> g_slot[2];
@@ -1145,6 +1161,7 @@ uint32_t g_fitTimeLo = 1500000000u, g_fitTimeHi = 1700000000u;  // the record's 
 int g_fitWant = -1;                                              // the level the record must hold (-1: any)
 size_t scanFit(const uint32_t* p, size_t n, FitHit* out, size_t cap) {
     size_t k = 0;
+    volatile size_t kept = 0;  // what was found before a fault (k is not kept across one)
     const uint32_t lo = g_fitTimeLo, hi = g_fitTimeHi;
     const int want = g_fitWant;
     auto isTime = [lo, hi](uint32_t t) { return t >= lo && t <= hi; };
@@ -1153,7 +1170,7 @@ size_t scanFit(const uint32_t* p, size_t n, FitHit* out, size_t cap) {
         memcpy(&f, &u, 4);
         return u == 0 || (std::isfinite(f) && f > -1000.f && f < 1000.f);
     };
-    __try {
+    HW_TRY {
         for (size_t i = 1; i + 28 < n && k < cap; ++i) {
             // 4-byte fields after the character id: S+4 body-type id (muscle*4 + fat, 16+ enhanced), S+8 fat level,
             // S+12 pending change -1/0/+1, S+16 float, S+20 muscle level (script 000069 func_257bea), S+24..+32 counters (not
@@ -1165,6 +1182,7 @@ size_t scanFit(const uint32_t* p, size_t n, FitHit* out, size_t cap) {
                 p[i + 5] < 100000 && p[i + 6] < 100000 && p[i + 7] < 1000 && p[i + 8] < 1000 && p[i + 9] < 1000 && p[i + 10] < 1000 && p[i + 11] < 1000 &&
                 isTime(p[i + 12])) {
                 out[k++] = {uintptr_t(p + i), 4, p[i - 1]};
+                kept = k;
                 continue;
             }
             const uint32_t L = p[i];
@@ -1172,25 +1190,26 @@ size_t scanFit(const uint32_t* p, size_t n, FitHit* out, size_t cap) {
             // 8-byte slots (not seen in game; kept off unless the id is there too)
             if (i >= 2 && (p[i - 2] == kLuciaHash || p[i - 2] == kJasonHash) && ((uintptr_t(p + i)) & 7) == 0 && p[i + 1] == 0 && p[i + 2] == L && p[i + 3] == 0 && p[i + 4] == 0 && p[i + 5] == 0 &&
                 okFloat(p[i + 6]) && p[i + 8] == 0 && p[i + 10] == 0 && p[i + 12] == 0 && p[i + 14] == 0 && p[i + 22] < 1000 && isTime(p[i + 24]))
-                out[k++] = {uintptr_t(p + i), 8, p[i - 2]};
+                out[k++] = {uintptr_t(p + i), 8, p[i - 2]}, kept = k;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
     }
-    return k;
+    return kept;
 }
 // qwords in p[0..n) equal to one of tv: where (at) and which (ti)
 size_t scanPtrs(const uint64_t* q, size_t n, const uintptr_t* tv, size_t tn, uintptr_t* at, size_t* ti, size_t cap) {
     size_t k = 0;
-    __try {
+    volatile size_t kept = 0;
+    HW_TRY {
         for (size_t i = 0; i < n && k < cap; ++i) {
             const uint64_t v = q[i];
             if (v < 0x10000 || v > 0x7FFFFFFFFFFFull) continue;
             for (size_t t = 0; t < tn; ++t)
-                if (v == tv[t]) { at[k] = uintptr_t(q + i), ti[k] = t, ++k; break; }
+                if (v == tv[t]) { at[k] = uintptr_t(q + i), ti[k] = t, ++k, kept = k; break; }
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
     }
-    return k;
+    return kept;
 }
 // ---- the live fitness record: the game's own level, held at High ------------------------------------------------
 // S: the record (S+0 character hash, +4 body-type id, +8 fat level, +12 pending -1/0/+1, +20 muscle level), the
@@ -1214,19 +1233,19 @@ int g_findFails = 0;
 
 int ownerWho(uint32_t ch) { return ch == 0xB3634B85u ? LUCIA : ch == 0x25350E5Cu ? JASON : -1; }
 bool recRead(uintptr_t S, uint32_t* f, int n, uint64_t* header) {
-    __try {
+    HW_TRY {
         for (int i = 0; i < n; ++i) f[i] = reinterpret_cast<const volatile uint32_t*>(S)[i];
         if (header) *header = *reinterpret_cast<const volatile uint64_t*>(S - 8);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
         return false;
     }
 }
 bool recPut(uintptr_t a, uint32_t v) {
-    __try {
+    HW_TRY {
         *reinterpret_cast<volatile uint32_t*>(a) = v;
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
         return false;
     }
 }
@@ -1313,6 +1332,25 @@ DWORD findWork() {
 // making and its first instruction, and it can't be waited for then (it waits for the loader's lock, which the unload
 // holds) nor be killed (it may hold locks of the system's own: a process hung on that in a test). state: 1 made, 2 running
 // our code, 0 out of it, 3 called off before it began. The bytes: if state goes 1 -> 2, call fn.
+#ifdef PENGVIN_NATIVE
+// A PengVIn mod is never unloaded: a plain thread does. state: 1 made, 2 running, 0 done.
+std::atomic<int> g_findState{0};
+bool findRunning() { return g_findState.load() != 0; }
+void findLaunch() {
+    InterlockedExchange(&g_findBusy, 1);
+    g_findState.store(1);
+    try {
+        std::thread([] {
+            g_findState.store(2);
+            findWork();
+            g_findState.store(0);
+        }).detach();
+    } catch (...) {
+        g_findState.store(0);
+        InterlockedExchange(&g_findBusy, 0);
+    }
+}
+#else
 struct Launch { volatile LONG state; LONG pad; void* fn; uint8_t code[48]; };
 Launch* g_launch = nullptr;
 void __fastcall findRun(void*) {
@@ -1339,6 +1377,7 @@ __declspec(noinline) void findLaunch() {
     g_findThread = CreateThread(nullptr, 0, reinterpret_cast<LPTHREAD_START_ROUTINE>(reinterpret_cast<uintptr_t>(g_launch->code)), nullptr, 0, nullptr);
     if (!g_findThread) InterlockedExchange(&g_launch->state, 0), InterlockedExchange(&g_findBusy, 0);
 }
+#endif
 void liveInvalidate(double delay) {
     g_rec[0].S = g_rec[1].S = 0;
     g_convert[0] = g_convert[1] = false;
@@ -1357,12 +1396,16 @@ void liveStartFind() {
 }
 void liveStopFind() {
     InterlockedExchange(&g_findStop, 1);
+#ifdef PENGVIN_NATIVE
+    for (int i = 0; i < 5000 && g_findState.load() != 0; ++i) Sleep(1);
+#else
     if (g_launch) {
         if (InterlockedCompareExchange(&g_launch->state, 3, 1) == 1) g_launch = nullptr;  // it hasn't begun and won't: the page is left to it
         for (int i = 0; g_launch && i < 5000 && g_launch->state == 2; ++i) Sleep(1);
         if (g_launch && g_launch->state == 2) pinModule("the record search didn't stop");
         Sleep(20);  // its last instructions here
     }
+#endif
     if (g_findThread) CloseHandle(g_findThread), g_findThread = nullptr;
     g_findBusy = g_findDone = 0;
     InterlockedExchange(&g_findStop, 0);  // switched on again, it looks again
@@ -1527,6 +1570,10 @@ bool hookAttrThunk() {
     if (cur[0] != 0xE9 || uintptr_t(t + 5 + rel) != g_base + kAttrTarget) return false;
     for (int i = 5; i < 16; ++i) if (cur[i] != 0xCC) return false;
     memcpy(g_attrOrig, cur, 16);
+#ifdef PENGVIN_NATIVE
+    static uintptr_t unused = 0;  // (hookAttr calls 03336210 itself)
+    return g_attrHooked = hw_pv_detour(uintptr_t(t), cur, 5, reinterpret_cast<const void*>(&hookAttr), &unused);
+#endif
     uint8_t patch[16] = {0xFF, 0x25, 0, 0, 0, 0};  // jmp [hookAttr]
     const uintptr_t to = reinterpret_cast<uintptr_t>(&hookAttr);
     memcpy(patch + 6, &to, 8);
@@ -1537,6 +1584,9 @@ bool hookAttrThunk() {
 }
 void unhookAttrThunk() {
     if (!g_attrHooked) return;
+#ifdef PENGVIN_NATIVE
+    return;  // (PengVIn ends the process with the mod still in place)
+#endif
     for (int tries = 0; tries < 200; ++tries)
         if (patchQuiet(reinterpret_cast<uint8_t*>(g_base + kAttrThunk), g_attrOrig, 16)) { g_attrHooked = false; break; }
     if (g_attrHooked || !waitOut(g_inAttr)) pinModule("the level report hook is still in use");
@@ -1592,10 +1642,10 @@ uintptr_t storeQuiet(uintptr_t ped) {
     return ped && rd(ped + kEcsOff, ecs) && ecs ? storeFrom(entityQuiet(ecs)) : 0;
 }
 bool poke(uintptr_t a, float v) {
-    __try {
+    HW_TRY {
         *reinterpret_cast<volatile float*>(a) = v;
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
         return false;
     }
 }
@@ -1740,6 +1790,9 @@ bool hookMakeText() {
     if (g_textHooked) return true;
     uint8_t* tgt = reinterpret_cast<uint8_t*>(g_base + kMakeText);
     if (!sigOk(kMakeText, kSigText, sizeof kSigText)) return false;
+#ifdef PENGVIN_NATIVE
+    return g_textHooked = hw_pv_detour(uintptr_t(tgt), kSigText, kTextPatch, reinterpret_cast<const void*>(&hookText), reinterpret_cast<uintptr_t*>(&g_textTramp));
+#endif
     if (!g_textTramp) {
         g_textTramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
         if (!g_textTramp) return false;
@@ -1758,6 +1811,9 @@ bool hookMakeText() {
 }
 void unhookMakeText() {
     if (!g_textHooked) return;
+#ifdef PENGVIN_NATIVE
+    return;
+#endif
     for (int i = 0; i < 200 && g_textHooked; ++i) g_textHooked = !patchQuiet(reinterpret_cast<uint8_t*>(g_base + kMakeText), kSigText, kTextPatch);
     if (g_textHooked || !waitOut(g_inText)) pinModule("the text hook is still in use");  // (the trampoline is never freed)
 }
@@ -1817,6 +1873,9 @@ void __fastcall hookSet(uintptr_t store, uint64_t id, float v, uint64_t r9) {
 }
 
 // Writes `bytes` over `at` with every other thread of the process suspended and none of them inside it.
+#ifdef PENGVIN_NATIVE
+bool patchQuiet(uint8_t*, const uint8_t*, size_t) { return false; }  // (PengVIn puts the hooks in: hw_pv_detour)
+#else
 bool patchQuiet(uint8_t* at, const uint8_t* bytes, size_t n) {
     std::vector<HANDLE> threads;
     const DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
@@ -1852,10 +1911,17 @@ bool patchQuiet(uint8_t* at, const uint8_t* bytes, size_t n) {
     for (HANDLE h : threads) ResumeThread(h), CloseHandle(h);
     return done;
 }
+#endif
 bool hookSetter() {
     if (g_setHooked) return true;
     uint8_t* tgt = reinterpret_cast<uint8_t*>(g_base + kSetParam);
     if (!sigOk(kSetParam, kSigSet, sizeof kSigSet)) return false;
+#ifdef PENGVIN_NATIVE
+    memcpy(g_setOrig, tgt, 16);
+    if (!hw_pv_detour(uintptr_t(tgt), kSigSet, sizeof kSigSet, reinterpret_cast<const void*>(&hookSet), reinterpret_cast<uintptr_t*>(&g_tramp))) return false;
+    g_setTarget = g_tramp;  // our own calls skip the hook
+    return g_setHooked = true;
+#endif
     if (!g_tramp) {
         g_tramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
         if (!g_tramp) return false;
@@ -1882,6 +1948,9 @@ bool hookSetter() {
 }
 void unhookSetter() {
     if (!g_setHooked) return;
+#ifdef PENGVIN_NATIVE
+    return;
+#endif
     for (int tries = 0; tries < 200; ++tries)
         if (patchQuiet(reinterpret_cast<uint8_t*>(g_base + kSetParam), g_setOrig, 16)) {
             g_setHooked = false;
@@ -1964,9 +2033,9 @@ void publishSubs(bool clear) {
 struct TextEntry { const void* const* vtable; const char* words; };
 struct TextApi {
     void* lockObj = nullptr;
-    void (*lock)(void*) = nullptr;
-    void (*unlock)(void*) = nullptr;
-    TextEntry* (*find)(uint64_t*, uint32_t, bool, void*) = nullptr;
+    void(__fastcall* lock)(void*) = nullptr;
+    void(__fastcall* unlock)(void*) = nullptr;
+    TextEntry*(__fastcall* find)(uint64_t*, uint32_t, bool, void*) = nullptr;
     const void* getWords = nullptr;
     int state = 0;  // 0 not set up, 1 ok, -1 not usable
 } g_txt;
@@ -1982,8 +2051,8 @@ bool g_namesOn = true;
 
 // A byte pattern ("48 8B ?? ..") in the game's committed code; 0 when not found or found twice.
 size_t findBytes(const uint8_t* p, size_t n, const uint8_t* pat, const uint8_t* mask, size_t m, size_t* second) {
-    size_t hit = SIZE_MAX;
-    __try {
+    volatile size_t hit = SIZE_MAX;
+    HW_TRY {
         for (size_t i = 0; i + m <= n; ++i) {
             if (p[i] != pat[0]) continue;
             size_t k = 1;
@@ -1992,7 +2061,7 @@ size_t findBytes(const uint8_t* p, size_t n, const uint8_t* pat, const uint8_t* 
             if (hit == SIZE_MAX) hit = i;
             else { *second = i; break; }
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
     }
     return hit;
 }
@@ -2055,9 +2124,9 @@ bool textSetup() {
         return false;
     }
     g_txt.lockObj = reinterpret_cast<void*>(lockObj);
-    g_txt.lock = reinterpret_cast<void (*)(void*)>(lock);
-    g_txt.unlock = reinterpret_cast<void (*)(void*)>(unlock);
-    g_txt.find = reinterpret_cast<TextEntry* (*)(uint64_t*, uint32_t, bool, void*)>(find);
+    g_txt.lock = reinterpret_cast<void(__fastcall*)(void*)>(lock);
+    g_txt.unlock = reinterpret_cast<void(__fastcall*)(void*)>(unlock);
+    g_txt.find = reinterpret_cast<TextEntry*(__fastcall*)(uint64_t*, uint32_t, bool, void*)>(find);
     g_txt.getWords = reinterpret_cast<const void*>(getWords);
     g_txt.state = 1;
     return true;
@@ -2067,7 +2136,7 @@ bool isOurWords(const char* w) { return g_words && w >= g_words && w < g_words +
 // With the lock held: the label's entry looked up now; its words copied to g_fitSeen, then pointed at `want` (null:
 // the game's words). No C++ objects here (structured exception handling).
 bool textWork(const char* want, bool* found) {
-    __try {
+    HW_TRY {
         uint64_t sel = 0xFFFFFFFF00000000ull;  // any loaded table
         TextEntry* e = g_txt.find(&sel, kFitLabel, true, nullptr);
         if (!e || !e->vtable || e->vtable[1] != g_txt.getWords) return true;
@@ -2083,23 +2152,23 @@ bool textWork(const char* want, bool* found) {
         const char* to = want ? want : g_fitOrig;
         if (to && cur != to) *reinterpret_cast<const char* volatile*>(&e->words) = to;
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
         return false;
     }
 }
 bool textLocked(const char* want, bool* found) {
-    bool locked = false, ok = true;
-    __try {
+    volatile bool locked = false, ok = true;
+    HW_TRY {
         g_txt.lock(g_txt.lockObj);
         locked = true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
         ok = false;
     }
     if (locked) ok = textWork(want, found);
     if (locked) {
-        __try {
+        HW_TRY {
             g_txt.unlock(g_txt.lockObj);
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        } HW_EXCEPT {
             ok = false;
         }
     }
@@ -2168,7 +2237,7 @@ const char* g_lentWords[2] = {};            // the game's words of the borrowed 
 std::atomic<bool> g_lentOut[2];
 std::atomic<int> g_rowsMade{0};
 bool rowWordsWork(int w, const char* want) {  // with the text lock held
-    __try {
+    HW_TRY {
         uint64_t sel = 0xFFFFFFFF00000000ull;
         TextEntry* e = g_txt.find(&sel, kLent[w], true, nullptr);
         if (!e || !e->vtable || e->vtable[1] != g_txt.getWords || !e->words) return false;
@@ -2178,22 +2247,22 @@ bool rowWordsWork(int w, const char* want) {  // with the text lock held
         if (!to) return false;
         *reinterpret_cast<const char* volatile*>(&e->words) = to;
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
         return false;
     }
 }
 bool rowWords(int w, const char* want) {
-    bool locked = false, ok = false;
-    __try {
+    volatile bool locked = false, ok = false;
+    HW_TRY {
         g_txt.lock(g_txt.lockObj);
         locked = true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
     }
     if (!locked) return false;
     ok = rowWordsWork(w, want);
-    __try {
+    HW_TRY {
         g_txt.unlock(g_txt.lockObj);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
         ok = false;
     }
     return ok;
@@ -2225,6 +2294,9 @@ bool hookRow() {
         for (int i = 0; i < kStages; ++i) snprintf(n + i * 32, 32, "%s", kStageName[i]);
         g_rowNames = n;
     }
+#ifdef PENGVIN_NATIVE
+    return g_rowHooked = hw_pv_detour(uintptr_t(tgt), kSigRow, kRowPatch, reinterpret_cast<const void*>(&hookRowField), reinterpret_cast<uintptr_t*>(&g_rowTramp));
+#endif
     if (!g_rowTramp) {
         g_rowTramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
         if (!g_rowTramp) return false;
@@ -2242,6 +2314,10 @@ bool hookRow() {
     return g_rowHooked;
 }
 void unhookRow() {
+#ifdef PENGVIN_NATIVE
+    g_rowHooked = false;  // (the hook stays: rowField does nothing more once the names are back)
+    g_namesOn = false;
+#endif
     if (g_rowHooked) {
         for (int i = 0; i < 200 && g_rowHooked; ++i) g_rowHooked = !patchQuiet(reinterpret_cast<uint8_t*>(g_base + kRowField), kSigRow, kRowPatch);
         if (g_rowHooked || !waitOut(g_inRow)) pinModule("the row hook is still in use");  // (the trampoline is never freed)
@@ -2318,6 +2394,18 @@ const char* const kKnownBones[] = {
 };
 
 // ---- the hook: a stub in its own page, never freed (an Insert reload finds it again through the environment) ----
+#ifdef PENGVIN_NATIVE
+// Under PengVIn the stub is placed by PengVIn near the game (hooks.alloc_near_stub) and the routine's first bytes are
+// replaced by PengVIn's own detour, whose trampoline the stub calls. What the stub needs to change lives here.
+struct Hook {
+    void* volatile cb;          // void __fastcall (*)(uintptr_t skeleton, uintptr_t ret, uintptr_t rsi, uintptr_t rdi, uintptr_t rbx), or null
+    volatile LONG busy;         // threads inside the callback
+    uint32_t installed;
+    uint8_t* volatile tramp;    // PengVIn's trampoline: the routine's first bytes, then on into it
+    uintptr_t stub;             // the stub, placed by PengVIn
+    size_t stubLen;
+};
+#else
 struct Hook {
     uint64_t magic, target;
     void* volatile cb;          // void (*)(uintptr_t skeleton), or null
@@ -2329,6 +2417,7 @@ struct Hook {
     uint8_t stub[0x60];
     uint8_t trampCode[0x40];
 };
+#endif
 constexpr const char* kEnv = "WEIGHTSTAGES_POSE_HOOK";
 Hook* g_hook = nullptr;
 std::string g_why;              // why the fit can't run ("" when it can or wasn't tried)
@@ -2338,6 +2427,9 @@ std::atomic<bool> g_fault{false};
 
 bool readable(uintptr_t a, size_t n) {
     if (a < 0x10000 || !n) return false;
+#ifdef PENGVIN_NATIVE
+    return hw_pv_readable(a, n);
+#endif
     MEMORY_BASIC_INFORMATION mi{};
     if (!VirtualQuery(reinterpret_cast<const void*>(a), &mi, sizeof mi) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
         return false;
@@ -2350,6 +2442,7 @@ void rel32(uint8_t*& p, const volatile void* target) {
     memcpy(p, &r, 4);
     p += 4;
 }
+#ifndef PENGVIN_NATIVE
 // push rbx; push rsi; sub rsp,28h; mov rbx,rcx; call [tramp] (the routine's first bytes, then on into it); mov rsi,rax;
 // lock inc [busy]; mov rax,[cb]; if rax: mov rcx,rbx; call rax; lock dec [busy]; mov rax,rsi; return.
 void build(Hook* h, uintptr_t target, size_t patch = kPatch) {
@@ -2395,8 +2488,61 @@ Hook* findHook() {
     if (!readable(a, sizeof(Hook)) || !peek(a, m, sizeof m) || m[0] != kMagic || m[1] != g_base + kSkelPose) return nullptr;
     return reinterpret_cast<Hook*>(a);
 }
+#endif
 void poseCb(uintptr_t skel);
 void installCopies();
+#ifdef PENGVIN_NATIVE
+// The stub (Win64 code, called by the game in place of the routine):
+//   push rbx, rsi, rdi, rbp; sub rsp,48h; mov rbx,rcx; call [tramp]; mov rbp,rax; lock inc [busy]; mov rax,[cb];
+//   if rax: cb(rbx, the return address, the caller's rsi, rdi and rbx); lock dec [busy]; mov rax,rbp; return.
+// The caller's registers are those the pose job holds its frame and map in (jobFrame).
+size_t stubCode(Hook* h, uint8_t* out) {
+    uint8_t* p = out;
+    auto put = [&p](std::initializer_list<uint8_t> b) { for (uint8_t x : b) *p++ = x; };
+    auto abs = [&p](const volatile void* a) { const uint64_t v = uint64_t(reinterpret_cast<uintptr_t>(const_cast<void*>(a))); memcpy(p, &v, 8), p += 8; };
+    put({0x53, 0x56, 0x57, 0x55, 0x48, 0x83, 0xEC, 0x48, 0x48, 0x89, 0xCB});
+    put({0x48, 0xB8}), abs(&h->tramp), put({0xFF, 0x10});              // mov rax,&tramp; call [rax]
+    put({0x48, 0x89, 0xC5});                                             // mov rbp,rax
+    put({0x48, 0xB8}), abs(&h->busy), put({0xF0, 0xFF, 0x00});         // lock inc dword [busy]
+    put({0x48, 0xB8}), abs(&h->cb), put({0x48, 0x8B, 0x00, 0x48, 0x85, 0xC0});  // mov rax,[cb]; test rax,rax
+    put({0x74, 0x1A,                                                     // jz over the call
+         0x48, 0x8B, 0x54, 0x24, 0x68,                                   // mov rdx,[rsp+68h]  the return address
+         0x49, 0x89, 0xF0, 0x49, 0x89, 0xF9,                             // mov r8,rsi; mov r9,rdi
+         0x48, 0x8B, 0x4C, 0x24, 0x60, 0x48, 0x89, 0x4C, 0x24, 0x20,     // the caller's rbx as the fifth argument
+         0x48, 0x89, 0xD9, 0xFF, 0xD0});                                 // mov rcx,rbx; call rax
+    put({0x48, 0xB8}), abs(&h->busy), put({0xF0, 0xFF, 0x08});         // lock dec dword [busy]
+    put({0x48, 0x89, 0xE8, 0x48, 0x83, 0xC4, 0x48, 0x5D, 0x5F, 0x5E, 0x5B, 0xC3});
+    return size_t(p - out);
+}
+Hook g_hooks[3];
+// "" when the hook is in place, else why not.
+std::string pvHook(Hook*& slot, Hook* h, uintptr_t target, const uint8_t* sig, size_t n, const void* cb) {
+    if (!slot) {
+        uint8_t now[32] = {};
+        if (!peek(target, now, n) || memcmp(now, sig, n) != 0) return "not where 1.0.2.1 has it, or hooked by another mod (Kerosene's Body Shape?)";
+        uint8_t code[160];
+        h->stubLen = stubCode(h, code);
+        h->stub = hw_pv_stub(code, h->stubLen);
+        if (!h->stub) return "no memory near the game for the stub";
+        if (!hw_pv_detour(target, sig, n, reinterpret_cast<const void*>(h->stub), reinterpret_cast<uintptr_t*>(const_cast<uint8_t**>(&h->tramp)))) return "PengVIn would not hook it (another mod's hook there?)";
+        h->installed = 1;
+        slot = h;
+    }
+    InterlockedExchangePointer(&slot->cb, const_cast<void*>(cb));
+    return "";
+}
+void __fastcall poseCbPv(uintptr_t skel, uintptr_t ret, uintptr_t rsi, uintptr_t rdi, uintptr_t rbx);
+std::string install() {
+    if (!sigOk(kBoneIndex, kSigBoneIndex, sizeof kSigBoneIndex) || !sigOk(kSkelUpdate, kSigSkelUpdate, sizeof kSigSkelUpdate))
+        return "the game's skeleton routines aren't where 1.0.2.1 has them";
+    const bool had = g_hook != nullptr;
+    const std::string why = pvHook(g_hook, &g_hooks[0], g_base + kSkelPose, kSigPose, kPatch, reinterpret_cast<const void*>(&poseCbPv));
+    if (!why.empty()) return "the game's pose routine: " + why;
+    if (!had) logf("clothes: pose hook in place (stub %llX)", (unsigned long long)g_hook->stub);
+    installCopies();
+    return "";
+}
+#else
 // "" when the hook is in place (or now put there), else why not.
 std::string install() {
     if (!sigOk(kBoneIndex, kSigBoneIndex, sizeof kSigBoneIndex) || !sigOk(kSkelUpdate, kSigSkelUpdate, sizeof kSigSkelUpdate))
@@ -2432,6 +2578,7 @@ std::string install() {
     installCopies();
     return "";
 }
+#endif
 // ---- the pose's copies: the pose job (which frame, map and owner a skeleton has) and the job that copies frames ------
 // Simulated cloth (the loose part of sleeves, hems) works from copies of the frame, not from the skeleton: with the arms
 // moved only in the pose, a shirt's lower sleeves stayed where they were. Sites and layouts from Kerosene (bodyshape.cpp,
@@ -2444,6 +2591,14 @@ void poseJobCb(uintptr_t job);
 void copyJobCb(uintptr_t job);
 std::string g_copyWhy;  // why the copies can't be had ("" when they can)
 bool g_copyTried = false;
+#ifdef PENGVIN_NATIVE
+void __fastcall poseJobCbPv(uintptr_t job, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+void __fastcall copyJobCbPv(uintptr_t job, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+std::string installSite(Site& s, void (*cb)(uintptr_t)) {
+    const void* pv = cb == &poseJobCb ? reinterpret_cast<const void*>(&poseJobCbPv) : reinterpret_cast<const void*>(&copyJobCbPv);
+    return pvHook(s.h, &g_hooks[cb == &poseJobCb ? 1 : 2], g_base + s.rva, s.sig, s.n, pv);
+}
+#else
 std::string installSite(Site& s, void (*cb)(uintptr_t)) {
     const uintptr_t target = g_base + s.rva;
     uint8_t jmp[24], now[24] = {};
@@ -2481,6 +2636,7 @@ std::string installSite(Site& s, void (*cb)(uintptr_t)) {
     InterlockedExchangePointer(&s.h->cb, reinterpret_cast<void*>(cb));
     return "";
 }
+#endif
 void installCopies() {
     if (g_copyTried) return;
     g_copyTried = true;
@@ -2512,9 +2668,9 @@ uint64_t partsSig(const uint64_t* part, uint32_t n) {
     return h;
 }
 uintptr_t guardedGetter(uintptr_t fn, uintptr_t ctx) {
-    __try {
-        return reinterpret_cast<uintptr_t (*)(uintptr_t)>(fn)(ctx);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    HW_TRY {
+        return reinterpret_cast<uintptr_t(__fastcall*)(uintptr_t)>(fn)(ctx);
+    } HW_EXCEPT {
         return 0;
     }
 }
@@ -2551,9 +2707,9 @@ uint32_t joaat(const char* s) {
 }
 int boneIndex(uintptr_t skel, const char* name) {
     int ix = -1;
-    __try {
-        if (!reinterpret_cast<bool (*)(uintptr_t, uint32_t, int*)>(g_base + kBoneIndex)(skel, joaat(name), &ix)) ix = -1;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    HW_TRY {
+        if (!reinterpret_cast<bool(__fastcall*)(uintptr_t, uint32_t, int*)>(g_base + kBoneIndex)(skel, joaat(name), &ix)) ix = -1;
+    } HW_EXCEPT {
         ix = -1;
     }
     return ix;
@@ -2621,6 +2777,16 @@ std::atomic<float> g_moved{0.f};           // the furthest a garment bone of the
 // method (hlJobFrame). False when something else called the routine.
 constexpr uint32_t kPoseJobRet = 0x048AB43B;
 std::atomic<int> g_inFrame{0};  // for the log: upper arms put into the frame, ever
+#ifdef PENGVIN_NATIVE
+struct Caller { uintptr_t ret = 0, rsi = 0, rdi = 0, rbx = 0; };
+thread_local Caller t_caller;  // the registers the stub was called with (poseCbPv)
+bool jobFrame(uintptr_t skel, uintptr_t& frame, uintptr_t& map) {
+    const Caller c = t_caller;
+    if (!g_hook || c.ret != g_base + kPoseJobRet || c.rbx != skel) return false;
+    frame = c.rsi, map = c.rdi;
+    return frame > 0x10000 && map > 0x10000 && (frame & 15) == 0;
+}
+#else
 bool jobFrame(uintptr_t skel, uintptr_t& frame, uintptr_t& map) {
     if (!g_hook) return false;
     const uintptr_t s0 = reinterpret_cast<uintptr_t>(g_hook->stub), s1 = s0 + sizeof g_hook->stub;
@@ -2640,6 +2806,7 @@ bool jobFrame(uintptr_t skel, uintptr_t& frame, uintptr_t& map) {
     }
     return false;
 }
+#endif
 // v in place of a bone's place in the frame; only where the frame holds what the routine has just read for that bone.
 // The map: 12 bytes a bone, first the place's index (in floats; the high bit: the animation has none for it).
 bool putFrame(uintptr_t frame, uintptr_t map, int bone, const float* was, const float* v) {
@@ -3011,14 +3178,14 @@ void pose(uintptr_t skel) {
         const float now = std::sqrt(far2);
         if (now > g_swung.load(std::memory_order_relaxed)) g_swung.store(now, std::memory_order_relaxed);
     }
-    if (wrote) reinterpret_cast<void (*)(uintptr_t)>(g_base + kSkelUpdate)(skel);
+    if (wrote) reinterpret_cast<void(__fastcall*)(uintptr_t)>(g_base + kSkelUpdate)(skel);
     if (k == &S->s[0]) g_moved.store(most, std::memory_order_relaxed), g_sunk.store(sunk, std::memory_order_relaxed);
 }
 void poseCb(uintptr_t skel) {
-    __try {
+    HW_TRY {
         menuTick();
         pose(skel);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
         g_live.store(nullptr);
         g_fault.store(true);
     }
@@ -3129,20 +3296,39 @@ void copyFaulted() {
 }
 void poseJobCb(uintptr_t job) {
     if (g_copyFault.load(std::memory_order_relaxed)) return;
-    __try {
+    HW_TRY {
         poseJob(job);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
         copyFaulted();
     }
 }
 void copyJobCb(uintptr_t job) {
     if (g_copyFault.load(std::memory_order_relaxed)) return;
-    __try {
+    HW_TRY {
         copyJob(job);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
         copyFaulted();
     }
 }
+#ifdef PENGVIN_NATIVE
+// Called by the stub from the game's threads (Win64): no C++ exception may go back into the game.
+void __fastcall poseCbPv(uintptr_t skel, uintptr_t ret, uintptr_t rsi, uintptr_t rdi, uintptr_t rbx) {
+    t_caller = Caller{ret, rsi, rdi, rbx};
+    try {
+        poseCb(skel);
+    } catch (...) {
+        g_live.store(nullptr);
+        g_fault.store(true);
+    }
+    t_caller = Caller{};
+}
+void __fastcall poseJobCbPv(uintptr_t job, uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+    try { poseJobCb(job); } catch (...) { copyFaulted(); }
+}
+void __fastcall copyJobCbPv(uintptr_t job, uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+    try { copyJobCb(job); } catch (...) { copyFaulted(); }
+}
+#endif
 
 // What a stage gets of a number of the body at Max: from nothing at the game's Max on.
 float stageNum(int who, int stage, float ShapeFile::*what) { return g_body[who].s.*what * partOf(stage); }
@@ -3721,7 +3907,11 @@ void tick(std::vector<Want> peds) {
     peds.erase(std::remove_if(peds.begin(), peds.end(), [](const Want& w) { return w.who < 0 || w.stage <= kVanillaMax; }), peds.end());
     if (!g_on || peds.empty()) return unbind();
     if (!g_why.empty()) return;
+#ifdef PENGVIN_NATIVE
+    if (!g_hook || !g_hook->installed || g_hook->cb != reinterpret_cast<void*>(&poseCbPv)) {
+#else
     if (!g_hook || !g_hook->installed || g_hook->cb != reinterpret_cast<void*>(&poseCb)) {
+#endif
         if (g_now < g_retryAt) return;
         const std::string why = install();
         if (!why.empty()) {
@@ -3857,6 +4047,10 @@ Page* g_page = nullptr;
 bool g_in = false;
 bool install() {
     if (g_in) return true;
+#ifdef PENGVIN_NATIVE
+    // The way a face buffer is sent to the card again is the Windows layer's own (Vodka): PengVIn has none to borrow.
+    return logf("face: not under PengVIn: faces keep their own shape"), false;
+#endif
     uint8_t first = 0;
     if (!rd(g_base + kFill, first) || first != 0xE9 || !sigOk(kBehind, kSig, sizeof kSig)) return logf("face: game+%X isn't as expected (the layer's detour, 1.0.2.1)", kFill), false;
     if (!g_page) g_page = static_cast<Page*>(VirtualAlloc(nullptr, sizeof(Page), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));  // (never freed)
@@ -3884,7 +4078,7 @@ void sendAgain(uintptr_t memory, uint32_t len) {
     const uint32_t count = len / 8;
     const uint16_t stride = 8;
     memcpy(g_page->buffer + 8, &count, 4), memcpy(g_page->buffer + 0xC, &stride, 2), memcpy(g_page->buffer + 0x18, &memory, 8);
-    reinterpret_cast<uint64_t (*)(void*, uint64_t, uint64_t, uint64_t)>(g_base + kFill)(g_page->owner, 0, 0, 0);
+    reinterpret_cast<uint64_t(__fastcall*)(void*, uint64_t, uint64_t, uint64_t)>(g_base + kFill)(g_page->owner, 0, 0, 0);
 }
 // faces.bin (research/face/pack.py, then strip.py): for Jason and Lucia, each at four levels of detail, how the game's own buffer is told (its
 // length, entries, first entry and a hash of header and entries) and for each vertex our three shapes at 100 %, in micrometres:
@@ -4014,10 +4208,10 @@ bool whose(uintptr_t a, int* w, int* l, bool* ours) {
     return false;
 }
 bool write(uintptr_t a, const std::vector<uint8_t>& b) {
-    __try {
+    HW_TRY {
         memcpy(reinterpret_cast<void*>(a), b.data(), b.size());
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } HW_EXCEPT {
         return false;
     }
 }
@@ -4212,7 +4406,11 @@ void tick(void*, double dt) {
     }
     if (g_fault) {
         logf("a game call faulted: Heavy Weight is off until restart");
+        #ifdef PENGVIN_NATIVE
+        notifyf("Heavy Weight: a game call failed, switched off (see its log in .pengvin/logs)");
+#else
         notifyf("Heavy Weight: a game call failed, switched off (ViceHook.log)");
+#endif
         return;
     }
     // stage changes are only logged: the game's own notification and the Fitness app (stage names) show them
@@ -4642,9 +4840,14 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     api->subscribe(c, KEROSENE_EVENT_EFFECTS_OFF, onEffectsOff, nullptr);
     api->register_tick(c, tick, nullptr);
     g_running = true;
+#ifdef PENGVIN_NATIVE
+    if (hookSaves()) logf("save watch: PengVIn's save folders %s", g_saveWhere.c_str());
+    else logf("save watch: no PengVIn save folder yet (looked again every 10 s; HEAVY_WEIGHT_SAVES can name it): stages are kept per save once there is one");
+#else
     const bool early = !g_patched.empty();
     if (hookSaves()) logf("save watch: %d import(s) of CreateFileW in the layer hooked%s", int(g_patched.size()), early ? " since the plugin was loaded" : "");
     else logf("save watch: CreateFileW import not found: stages are not kept per save");
+#endif
     logf("Heavy Weight 0.27.3 started (data: %s)", dir);
     return KEROSENE_OK;
 }
@@ -4655,6 +4858,7 @@ KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
     g_api = nullptr;
 }
 
+#ifndef PENGVIN_NATIVE
 // Insert: ViceHook frees the plugins without a word to Kerosene's addons (kerosene_addon_shutdown isn't called), so what
 // we put into the game is taken out here. Kerosene may be gone already: nothing of its API is used.
 BOOL APIENTRY DllMain(HMODULE, DWORD reason, LPVOID exiting) {
@@ -4668,4 +4872,9 @@ BOOL APIENTRY DllMain(HMODULE, DWORD reason, LPVOID exiting) {
     }
     return TRUE;
 }
+#endif
 }
+
+#ifdef PENGVIN_NATIVE
+#include "host.inc"
+#endif
