@@ -24,7 +24,7 @@ Eat too much and sleep, and they go on gaining; train and eat less, and they los
 - Game build 1.0.2.1. Made and tested under Vodka. Other layers (larp and its forks, VIctory, darner..) are untested;
   where the layer differs, faces keep the game's own shape.
 
-Don't use Kerosene's own Wardrobe > Body Shape for Jason and Lucia at the same time: both want to shape the same body.
+Don't use another body shape editor on Jason and Lucia at the same time: both want to shape the same body.
 
 ### Updating from 0.25
 
@@ -33,7 +33,7 @@ Body Shapes > Load a Default, or delete the old files. lucia_fat_medium.ini is n
 
 ## Body Shapes
 
-Addons > Heavy Weight > Body Shapes sets the body at Max for the character you play: chest, belly, hips, butt, legs, arms, back, neck and face,
+Body Shapes, in Heavy Weight's menu (F6), sets the body at Max for the character you play: chest, belly, hips, butt, legs, arms, back, neck and face,
 how the arms hang, how the belly swings, and the weight the pause menu shows. The stages below grow evenly towards it.
 
 - While you are on the page, the character has that body, so you see every change at once. Going back saves it.
@@ -41,12 +41,12 @@ how the arms hang, how the belly swings, and the weight the pause menu shows. Th
 
 ## Remove
 
-Delete HeavyWeight.asi and the folder `mods\Kerosene\addons\heavy-weight`. The game's own level is never set above
-what it was, so your saves go on working without the addon.
+Switch Heavy Weight off on PengVIn's Launcher > Mods page, or delete its `heavy-weight` folder from your mods folder.
+The game's own level is never set above what it was, so your saves go on working without the mod.
 
 ## Make it yours
 
-The files in `mods\Kerosene\addons\heavy-weight` can be edited while the game runs; then Tools > Reload Settings Files.
+The files in your mods folder's `.pengvin/data/heavy-weight/` can be edited while the game runs; then Tools > Reload Settings Files.
 - `presets`: your own bodies at Max, written by Body Shapes. Delete one to go back to the default body.
 - `defaults`: the ready-made bodies. Lucia starts as lucia_apple.ini, Jason as jason_default.ini. A file of your own here, such as lucia_very_round.ini,
   shows up under Load a Default as "Very Round".
@@ -91,25 +91,26 @@ as the skin. So they follow both the body's shape and its movement. In every fra
 just touch that surface. If the arm hangs closer than that, it is turned out to there; a hip that swings away lets it come back. `fit.arm_gap` leaves more room, or less. The angle is evened out over about a tenth of a second, so it looks like a soft push.
 The more the elbow is bent, or the arm reaches forward or back, the less it does: a hand on the hip stays there. `fit.arms_out` sets a least angle besides.
 
-## Linux (PengVIn)
+## Install
 
-PengVIn's own Kerosene does not load addons, so there is a native PengVIn mod with its own menu in the game (F6, or
-RB + D-pad Right). See [pengvin/README.md](pengvin/README.md) for install steps and the keys. Build it with `./build.sh`.
+Heavy Weight is a native PengVIn mod with its own menu in the game (F6, or RB + D-pad Right). See
+[pengvin/README.md](pengvin/README.md) for the install steps and the keys.
 
 ## Problems
 
-Send mods\ViceHook.log and say which layer (emulator) and Kerosene version you use.
+Send `.pengvin/logs/heavy-weight.log` from your mods folder, and say which PengVIn version you use.
 
 ## Build
 
-Windows, Visual Studio 2022 with "Desktop development with C++". Clone Kerosene beside this folder, then run `build.bat`:
+Linux, g++ (GCC 9 or newer). The build needs Kerosene's sources beside this folder for their headers:
 
 ```
-git clone https://github.com/ACDevkit/Kerosene ..\Kerosene
-build.bat
+git clone https://github.com/ACDevkit/Kerosene ../Kerosene
+./build.sh
 ```
 
-`settings\` goes into `mods\Kerosene\addons\heavy-weight\`, `build\HeavyWeight.asi` into `mods\`.
+The mod's folder is written to `build/pengvin/heavy-weight/`. The Windows build (`build.bat`, Visual Studio 2022) is
+still there.
 
 ## Credits
 
