@@ -1,0 +1,4 @@
+{
+    global: pengvin_mod_entry;
+    local: *;
+};

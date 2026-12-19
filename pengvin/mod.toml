@@ -1,0 +1,6 @@
+name = "Heavy Weight"
+version = "0.27.3"
+author = "blixifyyy"
+description = "Fourteen body-fat stages for Jason and Lucia instead of four (GTA VI 1.0.2.1)."
+library = "libheavy_weight.so"
+abi = "1.4"
