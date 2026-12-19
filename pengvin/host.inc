@@ -488,6 +488,9 @@ void seal() {
             it.echo = true, it.echoValue = double(it.iinit), c.set_int(c.ctx, it.id, it.iinit);
         } else if (it.kind == K_FLOAT && !it.saved && std::fabs(c.get_float(c.ctx, it.id) - it.finit) > 1e-6) {
             it.echo = true, it.echoValue = it.finit, c.set_float(c.ctx, it.id, it.finit);
+        } else if (it.kind == K_LIST && it.saved) {  // (a saved choice: its handler hears the user's own)
+            const uint32_t now = c.get_choice(c.ctx, it.id);
+            if (int64_t(now) != it.iinit) cbChoice(uintptr_t(i + 1), it.id, now);
         } else if (it.kind == K_LIST && !it.saved && int64_t(c.get_choice(c.ctx, it.id)) != it.iinit) {
             it.echo = true, it.echoValue = double(it.iinit), c.set_choice(c.ctx, it.id, uint32_t(it.iinit));
         }
@@ -741,6 +744,7 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(const p
         makeParts(LUCIA);
         makeParts(-1);
         g_pagesWho = -2;
+        addLookRows();  // (Tools: Menu Style and Menu Side, the in-game menu's own)
         seal();
         callbacks->user = 0;
         callbacks->tick = onTick;

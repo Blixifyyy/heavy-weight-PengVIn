@@ -37,7 +37,8 @@ The sticks and the other buttons still reach the game, so you can walk and turn 
 - **Body Shapes:** shapes the body at Max. While one of its pages is open, the character you play shows the body at
   Max, whatever their stage. Your changes are saved when you leave the page.
 - **Clothes Now Worn:** a size for each garment you have on, remembered for that garment.
-- **Tools:** gain or lose a stage by hand, preview any stage, and reload the settings files.
+- **Tools:** gain or lose a stage by hand, preview any stage, and reload the settings files. **Menu Style** changes
+  how this menu looks (Classic, Compact, Glass or Bold) and **Menu Side** puts it on the left or right.
 
 The same settings are also under Pause > Settings > PengVIn > Mods > Heavy Weight. There, **Edit Body at Max** stands in
 for having a Body Shapes page open, and **Show Status** shows the status lines as a message.

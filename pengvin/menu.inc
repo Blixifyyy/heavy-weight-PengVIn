@@ -41,7 +41,7 @@ struct View {
 std::mutex g_viewLock;
 View g_view;
 
-constexpr int kShown = 13;  // rows in view at once
+std::atomic<int> g_rowsShown{13};  // rows in view at once (the menu style's)
 
 struct Level { KeroMenu menu; int sel; int first; };
 std::vector<Level> g_stack;  // the pages opened, the last in view (script thread)
@@ -190,7 +190,7 @@ void apply(Cmd c) {
     case C_PAGE_UP:
     case C_PAGE_DOWN: {
         if (rows.empty()) break;
-        const int to = std::min(int(rows.size()) - 1, std::max(0, at.sel + (c == C_PAGE_UP ? -kShown : kShown)));
+        const int to = std::min(int(rows.size()) - 1, std::max(0, at.sel + (c == C_PAGE_UP ? -g_rowsShown.load() : g_rowsShown.load())));
         at.sel = selectable(*item(rows[size_t(to)])) ? to : std::max(0, nextSelectable(rows, to, c == C_PAGE_UP ? 1 : -1));
         break;
     }
@@ -249,6 +249,7 @@ void menuLayout() {
         const int n = int(rows.size());
         if (at.sel < 0 || at.sel >= n || !selectable(*item(rows[size_t(at.sel)]))) at.sel = n ? std::max(0, nextSelectable(rows, std::max(-1, std::min(at.sel, n - 1)), 1)) : 0;
         if (at.sel < at.first) at.first = at.sel;
+        const int kShown = g_rowsShown.load(std::memory_order_relaxed);
         if (at.sel >= at.first + kShown) at.first = at.sel - kShown + 1;
         at.first = std::max(0, std::min(at.first, n - kShown));
         v.first = at.first, v.total = n;
@@ -397,6 +398,51 @@ struct Paint {
         return lines;
     }
 };
+// ---- the looks: Tools > Menu Style and Menu Side (kept between sessions) ----
+struct Theme {
+    const char* name;
+    float w, rowH, headH, statusLine, pageH;  // sizes at 1080p
+    float title, label, small, hint;          // text heights
+    int shown;                                // rows in view at once
+    bool glass;                               // one see-through backdrop instead of filled bands
+    bool selFill;                             // the chosen row filled with the accent (its text dark)
+    float radius;
+    float accent[4], head[4], body[4], backdrop[4], sel[4], selText[4], caps[4], on[4], titleText[4];
+};
+const Theme kThemes[] = {
+    {"Classic", 470, 34, 46, 25, 32, 21, 16, 15, 13, 13, false, false, 6,
+     {0.16f, 0.62f, 0.36f, 1}, {0.10f, 0.11f, 0.14f, 0.94f}, {0.05f, 0.06f, 0.08f, 0.86f}, {0, 0, 0, 0}, {0.16f, 0.62f, 0.36f, 0.30f},
+     {0.95f, 0.95f, 0.96f, 1}, {0.50f, 0.84f, 0.60f, 1}, {0.52f, 0.94f, 0.62f, 1}, {0.97f, 0.98f, 0.97f, 1}},
+    {"Compact", 400, 27, 36, 21, 26, 17, 14, 13, 12, 18, false, false, 4,
+     {0.16f, 0.62f, 0.36f, 1}, {0.09f, 0.10f, 0.12f, 0.90f}, {0.04f, 0.05f, 0.06f, 0.80f}, {0, 0, 0, 0}, {0.16f, 0.62f, 0.36f, 0.32f},
+     {0.95f, 0.95f, 0.96f, 1}, {0.50f, 0.84f, 0.60f, 1}, {0.52f, 0.94f, 0.62f, 1}, {0.97f, 0.98f, 0.97f, 1}},
+    {"Glass", 460, 34, 50, 25, 30, 22, 16, 15, 13, 13, true, false, 14,
+     {0.32f, 0.86f, 0.52f, 1}, {1, 1, 1, 0.05f}, {0, 0, 0, 0}, {0.02f, 0.05f, 0.03f, 0.58f}, {1, 1, 1, 0.10f},
+     {1, 1, 1, 1}, {0.55f, 0.90f, 0.66f, 1}, {0.55f, 0.97f, 0.68f, 1}, {0.40f, 0.92f, 0.60f, 1}},
+    {"Bold", 540, 42, 56, 30, 36, 26, 20, 18, 15, 11, false, true, 0,
+     {0.20f, 0.74f, 0.42f, 1}, {0.02f, 0.02f, 0.03f, 0.96f}, {0, 0, 0, 0.90f}, {0, 0, 0, 0}, {0.20f, 0.74f, 0.42f, 1},
+     {0.02f, 0.08f, 0.04f, 1}, {0.45f, 0.88f, 0.58f, 1}, {0.55f, 1.0f, 0.68f, 1}, {0.98f, 0.98f, 0.98f, 1}},
+};
+constexpr int kThemeCount = int(sizeof kThemes / sizeof kThemes[0]);
+std::atomic<int> g_style{0}, g_side{0};  // a kThemes index; 0 left, 1 right
+void onStyle(void*, int32_t v) {
+    const int i = std::max(0, std::min(kThemeCount - 1, int(v)));
+    g_style = i, g_rowsShown = kThemes[i].shown;
+}
+void onSide(void*, int32_t v) { g_side = v != 0 ? 1 : 0; }
+// Its rows on the Tools page (before the settings are sealed).
+void addLookRows() {
+    const KeroMenu tools = menuNamed("Heavy Weight Tools");
+    if (!tools) return;
+    static const char* names[kThemeCount];
+    for (int i = 0; i < kThemeCount; ++i) names[i] = kThemes[i].name;
+    static const char* const sides[] = {"Left", "Right"};
+    const KeroItem a = kAddList(nullptr, tools, "Menu Style", "How this menu looks: Classic, Compact (more rows, smaller), Glass (see-through) or Bold (large).",
+                                names, kThemeCount, 0, onStyle, nullptr);
+    const KeroItem b = kAddList(nullptr, tools, "Menu Side", "Which side of the screen this menu opens on.", sides, 2, 0, onSide, nullptr);
+    kSetSaved(nullptr, a, 1), kSetSaved(nullptr, b, 1);
+}
+
 void onOverlay(uintptr_t, const pengvin_overlay_t* o) {
     if (!o || o->size < offsetof(pengvin_overlay_t, canvas_create) || !g_open.load(std::memory_order_relaxed)) return;
     View v;
@@ -406,78 +452,91 @@ void onOverlay(uintptr_t, const pengvin_overlay_t* o) {
         v = g_view;
     }
     try {
+        const Theme& T = kThemes[std::max(0, std::min(kThemeCount - 1, g_style.load(std::memory_order_relaxed)))];
         Paint p{o, std::max(0.5f, o->height / 1080.f), 1.f};
         float w1 = 0, h1 = 0;
         o->measure(o->ctx, view(std::string("Hg")), 1.f, &w1, &h1);
-        p.unit = h1 > 0 ? 1.2f / h1 : 1.f / 14.f;  // (16 below: a line of text 19 pixels high at 1080p)
-        static const float kAccent[4] = {0.16f, 0.62f, 0.36f, 1.f}, kHead[4] = {0.10f, 0.11f, 0.14f, 0.94f}, kBody[4] = {0.05f, 0.06f, 0.08f, 0.86f},
-                           kSel[4] = {0.16f, 0.62f, 0.36f, 0.30f}, kText[4] = {0.95f, 0.95f, 0.96f, 1.f}, kDim[4] = {0.64f, 0.66f, 0.70f, 1.f},
-                           kOn[4] = {0.52f, 0.94f, 0.62f, 1.f}, kCaps[4] = {0.50f, 0.84f, 0.60f, 1.f}, kTrack[4] = {1.f, 1.f, 1.f, 0.10f},
-                           kThumb[4] = {0.16f, 0.62f, 0.36f, 0.90f};
-        const float s = p.s, x = 36 * s, w = 470 * s, pad = 14 * s;
-        float y = 80 * s;
+        p.unit = h1 > 0 ? 1.2f / h1 : 1.f / 14.f;  // (16: a line of text 19 pixels high at 1080p)
+        static const float kText[4] = {0.95f, 0.95f, 0.96f, 1.f}, kDim[4] = {0.64f, 0.66f, 0.70f, 1.f}, kTrack[4] = {1.f, 1.f, 1.f, 0.10f};
+        const float s = p.s, w = T.w * s, pad = 14 * s * (T.w / 470.f > 1 ? 1.15f : 1.f);
+        const float x = g_side.load(std::memory_order_relaxed) ? o->width - w - 36 * s : 36 * s;
+        const float top = 80 * s;
+        // the sizes first: a glass backdrop goes behind all of it
+        const float statusH = v.status.empty() ? 0 : T.statusLine * s * float(v.status.size()) + 12 * s;
+        const float rowH = T.rowH * s, listH = rowH * float(std::max<size_t>(1, v.rows.size()));
+        const std::vector<std::string> desc = p.wrap(v.desc, T.small - 1, w - 2 * pad, 4);
+        const std::vector<std::string> hint = p.wrap(v.hint, T.hint, w - 2 * pad, 3);
+        const float dl = (T.small + 6) * s, hl = (T.hint + 6) * s;
+        const float footH = (desc.empty() ? 0 : dl * float(desc.size()) + 8 * s) + hl * float(hint.size()) + 14 * s;
+        const float total = T.headH * s + statusH + T.pageH * s + listH + footH;
+        if (T.glass) {
+            p.rect(x, top, w, total, T.backdrop, T.radius);
+            o->outline(o->ctx, x, top, w, total, T.accent[0], T.accent[1], T.accent[2], 0.45f, T.radius * s, 1.5f * s);
+        }
+        float y = top;
         // the title
-        p.rect(x, y, w, 46 * s, kAccent, 6);
-        p.text(x + pad, y, 46 * s, "HEAVY WEIGHT", 21, kText);
-        y += 46 * s;
+        if (T.glass) {
+            p.text(x + pad, y, T.headH * s, "HEAVY WEIGHT", T.title, T.titleText);
+            p.rect(x + pad, y + T.headH * s - 2 * s, w - 2 * pad, 2 * s, T.accent);
+        } else {
+            p.rect(x, y, w, T.headH * s, T.accent, T.radius);
+            p.text(x + pad, y, T.headH * s, "HEAVY WEIGHT", T.title, T.titleText);
+        }
+        y += T.headH * s;
         // who and the stage, always
         if (!v.status.empty()) {
-            const float line = 25 * s, h = line * float(v.status.size()) + 12 * s;
-            p.rect(x, y, w, h, kHead);
+            const float line = T.statusLine * s;
+            p.rect(x, y, w, statusH, T.head);
             float ly = y + 6 * s;
+            const float lw = w * 0.32f;
             for (const auto& st : v.status) {
-                p.text(x + pad, ly, line, st.first, 15, kDim);
-                const float lw = 150 * s;
-                p.text(x + pad + lw, ly, line, p.fit(st.second, 16, w - 2 * pad - lw), 16, kText);
+                p.text(x + pad, ly, line, st.first, T.small, kDim);
+                p.text(x + pad + lw, ly, line, p.fit(st.second, T.label, w - 2 * pad - lw), T.label, kText);
                 ly += line;
             }
-            y += h;
+            y += statusH;
         }
         // where
-        p.rect(x, y, w, 32 * s, kHead);
-        p.text(x + pad, y, 32 * s, p.fit(v.page, 15, w - 2 * pad), 15, kCaps);
-        y += 32 * s;
+        p.rect(x, y, w, T.pageH * s, T.head);
+        p.text(x + pad, y, T.pageH * s, p.fit(v.page, T.small, w - 2 * pad), T.small, T.caps);
+        y += T.pageH * s;
         // the rows
-        const float rowH = 34 * s, listH = rowH * float(std::max<size_t>(1, v.rows.size()));
-        p.rect(x, y, w, listH, kBody);
-        if (v.rows.empty()) p.text(x + pad, y, rowH, "Nothing here for the character you play now", 16, kDim);
+        p.rect(x, y, w, listH, T.body);
+        if (v.rows.empty()) p.text(x + pad, y, rowH, "Nothing here for the character you play now", T.label, kDim);
         for (size_t i = 0; i < v.rows.size(); ++i) {
             const RowView& r = v.rows[i];
             const float ry = y + rowH * float(i);
             const bool sel = int(i) == v.sel;
             if (sel) {
-                p.rect(x, ry, w, rowH, kSel);
-                p.rect(x, ry, 4 * s, rowH, kAccent);
+                p.rect(x, ry, w, rowH, T.sel);
+                if (!T.selFill) p.rect(x, ry, 4 * s, rowH, T.accent);
             }
             if (r.kind == K_HEADER) {
-                p.text(x + pad, ry, rowH, r.label, 14, kCaps);
+                p.text(x + pad, ry, rowH, r.label, T.small - 1, T.caps);
                 continue;
             }
             const bool info = r.kind == K_INFO;
             std::string value = r.value;
             if (sel && r.adjustable && r.kind != K_TOGGLE) value = "<  " + value + "  >";
-            const float valueW = value.empty() ? 0 : std::min(w * 0.55f, p.width(value, 16) + 2 * s);
+            const float valueW = value.empty() ? 0 : std::min(w * 0.55f, p.width(value, T.label) + 2 * s);
             const float labelW = w - 2 * pad - valueW - (value.empty() ? 0 : 12 * s) - 6 * s;
-            p.text(x + pad, ry, rowH, p.fit(r.label, 16, labelW), 16, info ? kDim : kText);
-            if (!value.empty())
-                p.text(x + w - pad - 6 * s, ry, rowH, p.fit(value, 16, valueW), 16, r.kind == K_TOGGLE ? (r.on ? kOn : kDim) : info ? kText : sel ? kText : kDim, 2);
+            const float* lc = sel && T.selFill ? T.selText : info ? kDim : kText;
+            const float* vc = sel && T.selFill ? T.selText : r.kind == K_TOGGLE ? (r.on ? T.on : kDim) : info || sel ? kText : kDim;
+            p.text(x + pad, ry, rowH, p.fit(r.label, T.label, labelW), T.label, lc);
+            if (!value.empty()) p.text(x + w - pad - 6 * s, ry, rowH, p.fit(value, T.label, valueW), T.label, vc, 2);
         }
         if (v.total > int(v.rows.size()) && v.total > 0) {  // where the window is in the page
             const float tx = x + w - 5 * s, th = listH * float(v.rows.size()) / float(v.total);
             p.rect(tx, y, 3 * s, listH, kTrack);
-            p.rect(tx, y + listH * float(v.first) / float(v.total), 3 * s, th, kThumb);
+            p.rect(tx, y + listH * float(v.first) / float(v.total), 3 * s, th, T.accent);
         }
         y += listH;
         // what the row is, and the keys
-        const std::vector<std::string> desc = p.wrap(v.desc, 14, w - 2 * pad, 4);
-        const std::vector<std::string> hint = p.wrap(v.hint, 13, w - 2 * pad, 3);
-        const float dl = 21 * s, hl = 19 * s;
-        const float h = (desc.empty() ? 0 : dl * float(desc.size()) + 8 * s) + hl * float(hint.size()) + 14 * s;
-        p.rect(x, y, w, h, kHead, 0);
+        p.rect(x, y, w, footH, T.head, 0);
         float ly = y + 7 * s;
-        for (const std::string& d : desc) p.text(x + pad, ly, dl, d, 14, kText), ly += dl;
+        for (const std::string& d : desc) p.text(x + pad, ly, dl, d, T.small - 1, kText), ly += dl;
         if (!desc.empty()) ly += 8 * s;
-        for (const std::string& d : hint) p.text(x + pad, ly, hl, d, 13, kDim), ly += hl;
+        for (const std::string& d : hint) p.text(x + pad, ly, hl, d, T.hint, kDim), ly += hl;
     } catch (...) {
     }
 }
