@@ -1,3 +1,4 @@
 build/
 *.asi
 *.zip
+!builds/*.zip

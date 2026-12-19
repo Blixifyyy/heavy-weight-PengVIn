@@ -96,6 +96,9 @@ The more the elbow is bent, or the arm reaches forward or back, the less it does
 Heavy Weight is a native PengVIn mod with its own menu in the game (F8, or RB + D-pad Right). See
 [pengvin/README.md](pengvin/README.md) for the install steps and the keys.
 
+Download the latest build from the [builds](builds) folder: `heavy-weight-pengvin-v1.0.3.zip` (open it and press the
+download button). Unzip it and copy the `heavy-weight` folder into your PengVIn mods folder.
+
 ## Problems
 
 Send `.pengvin/logs/heavy-weight.log` from your mods folder, and say which PengVIn version you use.
