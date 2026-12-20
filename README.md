@@ -1,9 +1,11 @@
 # Heavy Weight for PengVIn
 
-<p>
-  <img src="screenshots/lucia-on-the-couch.jpg" height="300" alt="Lucia on the couch">
-  <img src="screenshots/jason.jpg" height="300" alt="Jason in an open shirt">
-  <img src="screenshots/lucia-at-the-store.jpg" height="300" alt="Lucia eating a snack at the store">
+<p align="center">
+  <img src="screenshots/lucia-on-the-couch.jpg" width="100%" alt="Lucia on the couch">
+</p>
+<p align="center">
+  <img src="screenshots/jason.jpg" width="48.8%" alt="Jason in an open shirt">
+  <img src="screenshots/lucia-at-the-store.jpg" width="50.2%" alt="Lucia eating a snack at the store">
 </p>
 
 The game has four body fat levels. Heavy Weight adds ten more on top of them for Lucia and Jason: Chubby 1-4, High 1-5
