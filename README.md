@@ -24,7 +24,7 @@ with its own menu in the game. It runs on its own: no Kerosene or other loader n
 
 ## Install
 
-1. Download `heavy-weight-pengvin.zip` from the latest [release](https://github.com/Blixifyyy/heavy-weight-PengVIn/releases/latest),
+1. Download the zip from the latest [release](https://github.com/Blixifyyy/heavy-weight-PengVIn/releases/latest),
    or a build from the [builds](builds) folder.
 2. Close the game and back up your saves.
 3. Unzip it and copy the `heavy-weight` folder into your PengVIn mods folder, the one chosen on the Launcher's Mods page.
