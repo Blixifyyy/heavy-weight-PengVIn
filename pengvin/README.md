@@ -21,7 +21,8 @@ Press **F8** in the game, or **RB + D-pad Right** on a controller. You can chang
 PengVIn > Mods, in Heavy Weight's section.
 
 The menu opens at the left edge of the screen and the game keeps running behind it, so you see the body change as you
-move a slider. The top always shows who is shaped, their fat stage and the other character's stage.
+move a slider. The top always shows who is shaped, their stage on a meter from Low to Max, their weight and the other
+character's stage. While a Body Shapes page is open it shows the body at Max, so the Weight slider moves the number live.
 
 | Keyboard | Controller | Does |
 | --- | --- | --- |
@@ -38,7 +39,7 @@ The sticks and the other buttons still reach the game, so you can walk and turn 
   Max, whatever their stage. Your changes are saved when you leave the page.
 - **Clothes Now Worn:** a size for each garment you have on, remembered for that garment.
 - **Tools:** gain or lose a stage by hand, preview any stage, and reload the settings files. **Menu Style** changes
-  how this menu looks (Classic, Compact, Glass or Bold) and **Menu Side** puts it on the left or right.
+  how this menu looks (Heavy Weight, Classic, Compact, Glass or Bold) and **Menu Side** puts it on the left or right.
 
 The same settings are also under Pause > Settings > PengVIn > Mods > Heavy Weight. There, **Edit Body at Max** stands in
 for having a Body Shapes page open, and **Show Status** shows the status lines as a message.
