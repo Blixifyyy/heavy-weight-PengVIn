@@ -28,6 +28,7 @@ struct RowView {
     Kind kind = K_INFO;
     bool on = false;          // a toggle that is on
     bool adjustable = false;  // left and right change it
+    float frac = -1;          // a number's place between its lowest and highest (0..1), -1: none
 };
 struct View {
     bool open = false;
@@ -37,11 +38,15 @@ struct View {
     int sel = -1;                                             // in rows
     int first = 0, total = 0;                                 // the window's first row of all of them, and their number
     std::string desc, hint;
+    // the header of the Heavy Weight style: who, the stage shown (Preview and the body at Max as well), the weight
+    std::string who, stageName, other;
+    int stage = -1, lb = 0;
+    std::vector<std::pair<std::string, std::string>> keys;  // key, what it does
 };
 std::mutex g_viewLock;
 View g_view;
 
-std::atomic<int> g_rowsShown{13};  // rows in view at once (the menu style's)
+std::atomic<int> g_rowsShown{11};  // rows in view at once (the menu style's)
 
 struct Level { KeroMenu menu; int sel; int first; };
 std::vector<Level> g_stack;  // the pages opened, the last in view (script thread)
@@ -263,12 +268,33 @@ void menuLayout() {
             RowView r;
             r.label = it.label, r.kind = it.kind, r.value = valueText(it), r.on = it.kind == K_TOGGLE && it.value != 0;
             r.adjustable = it.kind == K_INT || it.kind == K_FLOAT || it.kind == K_LIST || it.kind == K_TOGGLE;
+            if ((it.kind == K_INT || it.kind == K_FLOAT) && it.hi > it.lo) r.frac = float(std::min(1.0, std::max(0.0, (it.value - it.lo) / (it.hi - it.lo))));
             if (i == at.sel && selectable(it)) v.sel = int(v.rows.size()), v.desc = it.desc;
             v.rows.push_back(std::move(r));
         }
         const std::string close = g_closeKey.empty() ? std::string() : "   " + g_closeKey + ": close";
         v.hint = g_padHints ? "D-pad: choose and change   LB + Left/Right: bigger steps   A: select   B: back" + close
                             : "Arrows: choose and change   Shift: bigger steps   Enter: select   Backspace: back" + close;
+        if (g_padHints) v.keys = {{"D-pad", "Choose"}, {"LB", "Bigger steps"}, {"A", "Select"}, {"B", "Back"}};
+        else v.keys = {{"Arrows", "Choose"}, {"Shift", "Bigger steps"}, {"Enter", "Select"}, {"Bksp", "Back"}};
+        if (!g_closeKey.empty()) v.keys.emplace_back(g_closeKey, "Close");
+        // who and the stage, as numbers for the header
+        const int me = g_pedWho;
+        if (me >= 0) {
+            v.who = whoName(me);
+            v.stage = shownStage(me);
+            if (v.stage >= 0) {
+                v.stageName = kStageName[v.stage];
+                const int game = g_gameLb[me].load(std::memory_order_relaxed);
+                // (not seen yet: the story script's own pounds at the game's High, Lucia 134, Jason about 220)
+                v.lb = int(std::lround(stageWeight(me, v.stage, float(game > 0 ? game : me == LUCIA ? 134 : 220))));
+            }
+            const int o = 1 - me, os = stageOf(o);
+            v.other = std::string(whoName(o)) + ": " + (os < 0 ? "level not known" : kStageName[os]) + (g_others.empty() ? "" : " (here)");
+        }
+#ifdef HW_MENU_PREVIEW
+        else v.who = "Lucia", v.stage = 6, v.stageName = kStageName[6], v.lb = 247, v.other = "Jason: High 3";  // (the offline preview only)
+#endif
     }
     std::lock_guard<std::mutex> l(g_viewLock);
     g_view = std::move(v);
@@ -410,6 +436,9 @@ struct Theme {
     float accent[4], head[4], body[4], backdrop[4], sel[4], selText[4], caps[4], on[4], titleText[4];
 };
 const Theme kThemes[] = {
+    {"Heavy Weight", 500, 38, 0, 0, 30, 22, 16, 15, 13, 11, false, false, 8,
+     {0.22f, 0.78f, 0.46f, 1}, {0.07f, 0.08f, 0.09f, 0.92f}, {0.05f, 0.06f, 0.07f, 0.88f}, {0, 0, 0, 0}, {0.22f, 0.78f, 0.46f, 0.20f},
+     {0.97f, 0.98f, 0.97f, 1}, {0.55f, 0.88f, 0.66f, 1}, {0.22f, 0.78f, 0.46f, 1}, {0.97f, 0.98f, 0.97f, 1}},
     {"Classic", 470, 34, 46, 25, 32, 21, 16, 15, 13, 13, false, false, 6,
      {0.16f, 0.62f, 0.36f, 1}, {0.10f, 0.11f, 0.14f, 0.94f}, {0.05f, 0.06f, 0.08f, 0.86f}, {0, 0, 0, 0}, {0.16f, 0.62f, 0.36f, 0.30f},
      {0.95f, 0.95f, 0.96f, 1}, {0.50f, 0.84f, 0.60f, 1}, {0.52f, 0.94f, 0.62f, 1}, {0.97f, 0.98f, 0.97f, 1}},
@@ -437,10 +466,152 @@ void addLookRows() {
     static const char* names[kThemeCount];
     for (int i = 0; i < kThemeCount; ++i) names[i] = kThemes[i].name;
     static const char* const sides[] = {"Left", "Right"};
-    const KeroItem a = kAddList(nullptr, tools, "Menu Style", "How this menu looks: Classic, Compact (more rows, smaller), Glass (see-through) or Bold (large).",
+    const KeroItem a = kAddList(nullptr, tools, "Menu Style", "How this menu looks: Heavy Weight (the stage meter on top), Classic, Compact (more rows, smaller), Glass (see-through) or Bold (large).",
                                 names, kThemeCount, 0, onStyle, nullptr);
     const KeroItem b = kAddList(nullptr, tools, "Menu Side", "Which side of the screen this menu opens on.", sides, 2, 0, onSide, nullptr);
     kSetSaved(nullptr, a, 1), kSetSaved(nullptr, b, 1);
+}
+
+// ---- the Heavy Weight style: a header with the stage meter, rows as cards, keys as chips ----
+void drawCards(const Paint& p, const View& v, const Theme& T) {
+    const pengvin_overlay_t* o = p.o;
+    const float s = p.s, w = T.w * s, pad = 16 * s, gapY = 4 * s;
+    const float x = g_side.load(std::memory_order_relaxed) ? o->width - w - 36 * s : 36 * s;
+    static const float kText[4] = {0.96f, 0.97f, 0.96f, 1}, kDim[4] = {0.62f, 0.66f, 0.66f, 1}, kFaint[4] = {1, 1, 1, 0.05f},
+                       kTrack[4] = {1, 1, 1, 0.12f}, kOffKnob[4] = {0.70f, 0.72f, 0.74f, 1}, kGame[4] = {0.40f, 0.52f, 0.46f, 1},
+                       kEmpty[4] = {1, 1, 1, 0.10f}, kChip[4] = {1, 1, 1, 0.10f};
+    const bool circles = o->size >= offsetof(pengvin_overlay_t, circle) + sizeof o->circle && o->circle;
+    auto dot = [&](float cx, float cy, float r, const float c[4]) {
+        if (circles) o->circle(o->ctx, cx, cy, r, c[0], c[1], c[2], c[3], 0);
+        else p.rect(cx - r, cy - r, 2 * r, 2 * r, c, r / s);
+    };
+    float y = 72 * s;
+    // the header: who and the stage, the meter, the weight
+    {
+        const float h = (v.stage >= 0 ? 132 : 84) * s;
+        p.rect(x, y, w, h, T.head, T.radius);
+        p.rect(x, y, w, 3 * s, T.accent, 0);
+        p.text(x + pad, y + 10 * s, 18 * s, "HEAVY WEIGHT", 13, T.caps);
+        p.text(x + pad, y + 28 * s, 34 * s, v.who.empty() ? "Not Jason or Lucia" : v.who, 26, kText);
+        if (v.stage >= 0) {
+            p.text(x + w - pad, y + 28 * s, 34 * s, v.stageName, 24, T.accent, 2);
+            // fourteen segments: the game's own four, then ours, filled up to the stage shown
+            const float my = y + 72 * s, segGap = 3 * s, segW = (w - 2 * pad - segGap * float(kStages - 1)) / float(kStages);
+            for (int i = 0; i < kStages; ++i) {
+                const float sx = x + pad + float(i) * (segW + segGap);
+                const float* c = i <= v.stage ? (i <= kVanillaMax ? kGame : T.accent) : kEmpty;
+                p.rect(sx, my, segW, (i == v.stage ? 14 : 10) * s, c, 2);
+            }
+            p.text(x + pad, my + 18 * s, 18 * s, "Low", 12, kDim);
+            p.text(x + w - pad, my + 18 * s, 18 * s, "Max", 12, kDim, 2);
+            char b[64];
+            snprintf(b, sizeof b, "Stage %d of %d", v.stage + 1, kStages);
+            p.text(x + w * 0.5f, my + 18 * s, 18 * s, b, 12, kDim, 1);
+            snprintf(b, sizeof b, "%d lb", v.lb);
+            p.text(x + pad, my + 36 * s, 20 * s, b, 16, kText);
+            if (!v.other.empty()) p.text(x + w - pad, my + 36 * s, 20 * s, p.fit(v.other, 13, w * 0.6f), 13, kDim, 2);
+        } else if (!v.status.empty()) {
+            p.text(x + pad, y + 60 * s, 20 * s, p.fit(v.status[0].second, 14, w - 2 * pad), 14, kDim);
+        }
+        y += h + 8 * s;
+    }
+    // where we are
+    p.rect(x, y, w, T.pageH * s, T.head, T.radius);
+    p.text(x + pad, y, T.pageH * s, p.fit(v.page, T.small, w - 2 * pad), T.small, T.caps);
+    y += T.pageH * s + gapY;
+    // the rows, each a card
+    const float rowH = T.rowH * s;
+    const float listTop = y;
+    if (v.rows.empty()) {
+        p.rect(x, y, w, rowH, T.body, T.radius);
+        p.text(x + pad, y, rowH, "Nothing here for the character you play now", T.label, kDim);
+        y += rowH + gapY;
+    }
+    for (size_t i = 0; i < v.rows.size(); ++i) {
+        const RowView& r = v.rows[i];
+        const bool sel = int(i) == v.sel;
+        if (r.kind == K_HEADER) {
+            const float hh = rowH * 0.75f, lw = p.width(r.label, T.small - 2);
+            p.rect(x, y, w, hh, T.head, T.radius);
+            p.text(x + pad, y, hh, r.label, T.small - 2, T.caps);
+            p.rect(x + pad + lw + 10 * s, y + hh * 0.5f, std::max(0.f, w - 2 * pad - lw - 10 * s), 1 * s, kTrack);
+            y += hh + gapY;
+            continue;
+        }
+        p.rect(x, y, w, rowH, T.body, T.radius);
+        if (sel) {
+            p.rect(x, y, w, rowH, T.sel, T.radius);
+            p.rect(x, y + 6 * s, 3 * s, rowH - 12 * s, T.accent, 1.5f);
+        } else {
+            p.rect(x, y, w, rowH, kFaint, T.radius);
+        }
+        const bool info = r.kind == K_INFO;
+        const float right = x + w - pad, cy = y + rowH * 0.5f;
+        float valueLeft = right;  // where the right-hand part starts
+        if (r.kind == K_TOGGLE) {  // a switch
+            const float tw = 38 * s, th = 20 * s, tx = right - tw, ty = cy - th * 0.5f;
+            p.rect(tx, ty, tw, th, r.on ? T.accent : kTrack, 10);
+            dot(r.on ? tx + tw - th * 0.5f : tx + th * 0.5f, cy, th * 0.5f - 3 * s, r.on ? kText : kOffKnob);
+            valueLeft = tx;
+        } else if (r.kind == K_LINK) {
+            p.text(right, y, rowH, ">", T.label + 2, sel ? kText : kDim, 2);
+            valueLeft = right - 14 * s;
+        } else if (r.kind == K_ACTION) {
+            if (sel) {
+                const std::string k = g_padHints ? "A" : "Enter";
+                const float kw = p.width(k, 12) + 14 * s;
+                p.rect(right - kw, cy - 11 * s, kw, 22 * s, kChip, 4);
+                p.text(right - kw * 0.5f, cy - 11 * s, 22 * s, k, 12, kText, 1);
+                valueLeft = right - kw;
+            }
+        } else if (!r.value.empty()) {
+            const float barW = r.frac >= 0 ? 110 * s : 0;
+            std::string val = r.value;
+            if (sel && r.adjustable) val = "<  " + val + "  >";
+            const float vw = std::min(w * 0.5f, p.width(val, T.label) + 2 * s);
+            const float vx = right - barW - (barW > 0 ? 12 * s : 0);
+            p.text(vx, y, rowH, p.fit(val, T.label, vw), T.label, info || sel ? kText : kDim, 2);
+            if (barW > 0) {  // where the number is in its range
+                const float by = cy - 2 * s;
+                p.rect(right - barW, by, barW, 4 * s, kTrack, 2);
+                p.rect(right - barW, by, std::max(4 * s, barW * r.frac), 4 * s, T.accent, 2);
+                dot(right - barW + barW * r.frac, cy, sel ? 6 * s : 4.5f * s, sel ? kText : T.accent);
+            }
+            valueLeft = vx - vw;
+        }
+        const float labelW = std::max(40 * s, valueLeft - (x + pad) - 12 * s);
+        p.text(x + pad, y, rowH, p.fit(r.label, T.label, labelW), T.label, info ? kDim : kText);
+        y += rowH + gapY;
+    }
+    if (v.total > int(v.rows.size()) && v.total > 0) {  // where the window is in the page
+        const float listH = y - gapY - listTop, tx = x + w + 6 * s;
+        p.rect(tx, listTop, 3 * s, listH, kTrack, 1.5f);
+        p.rect(tx, listTop + listH * float(v.first) / float(v.total), 3 * s, listH * float(v.rows.size()) / float(v.total), T.accent, 1.5f);
+    }
+    // what the row is, and the keys as chips
+    const std::vector<std::string> desc = p.wrap(v.desc, T.small - 1, w - 2 * pad, 3);
+    const float dl = (T.small + 6) * s, chipH = 22 * s;
+    float rowsOfChips = 1, cx = x + pad;
+    for (const auto& k : v.keys) {  // (how many lines the chips take)
+        const float cw = p.width(k.first, 12) + 12 * s + 6 * s + p.width(k.second, 12) + 14 * s;
+        if (cx + cw > x + w - pad) rowsOfChips += 1, cx = x + pad;
+        cx += cw;
+    }
+    const float footH = (desc.empty() ? 0 : dl * float(desc.size()) + 10 * s) + rowsOfChips * (chipH + 6 * s) + 14 * s;
+    y += 4 * s;
+    p.rect(x, y, w, footH, T.head, T.radius);
+    float ly = y + 10 * s;
+    for (const std::string& d : desc) p.text(x + pad, ly, dl, d, T.small - 1, kText), ly += dl;
+    if (!desc.empty()) ly += 6 * s;
+    cx = x + pad;
+    for (const auto& k : v.keys) {
+        const float kw = p.width(k.first, 12) + 12 * s, lw = p.width(k.second, 12);
+        if (cx + kw + 6 * s + lw + 14 * s > x + w - pad) ly += chipH + 6 * s, cx = x + pad;
+        p.rect(cx, ly, kw, chipH, kChip, 4);
+        p.text(cx + kw * 0.5f, ly, chipH, k.first, 12, kText, 1);
+        p.text(cx + kw + 6 * s, ly, chipH, k.second, 12, kDim);
+        cx += kw + 6 * s + lw + 14 * s;
+    }
 }
 
 void onOverlay(uintptr_t, const pengvin_overlay_t* o) {
@@ -452,11 +623,13 @@ void onOverlay(uintptr_t, const pengvin_overlay_t* o) {
         v = g_view;
     }
     try {
-        const Theme& T = kThemes[std::max(0, std::min(kThemeCount - 1, g_style.load(std::memory_order_relaxed)))];
+        const int style = std::max(0, std::min(kThemeCount - 1, g_style.load(std::memory_order_relaxed)));
+        const Theme& T = kThemes[style];
         Paint p{o, std::max(0.5f, o->height / 1080.f), 1.f};
         float w1 = 0, h1 = 0;
         o->measure(o->ctx, view(std::string("Hg")), 1.f, &w1, &h1);
         p.unit = h1 > 0 ? 1.2f / h1 : 1.f / 14.f;  // (16: a line of text 19 pixels high at 1080p)
+        if (style == 0) return drawCards(p, v, T);
         static const float kText[4] = {0.95f, 0.95f, 0.96f, 1.f}, kDim[4] = {0.64f, 0.66f, 0.70f, 1.f}, kTrack[4] = {1.f, 1.f, 1.f, 0.10f};
         const float s = p.s, w = T.w * s, pad = 14 * s * (T.w / 470.f > 1 ? 1.15f : 1.f);
         const float x = g_side.load(std::memory_order_relaxed) ? o->width - w - 36 * s : 36 * s;

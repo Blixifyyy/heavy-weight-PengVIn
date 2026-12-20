@@ -1803,9 +1803,12 @@ void publishWeights() {
         }
 }
 float stageWeight(int who, int stage, float game) { return stage < 0 ? game : g_weightA[who][stage] * game + g_weightB[who][stage]; }
+std::atomic<int> g_gameLb[2] = {{0}, {0}};  // the game's own weight last seen for each (pounds; 0: not yet)
 int ourWeight(int lb) {
-    if (!g_enabled || lb < 100 || lb > 290) return lb;
+    if (lb < 100 || lb > 290) return lb;
     const int w = lb < 165 ? LUCIA : JASON;
+    g_gameLb[w].store(lb, std::memory_order_relaxed);
+    if (!g_enabled) return lb;
     return int(std::lround(stageWeight(w, stageOf(w), float(lb))));
 }
 void noteWeight(uintptr_t values, int from, int to) {
