@@ -1,7 +1,7 @@
 // Heavy Weight's own menu in the game, drawn on PengVIn's overlay (part of host.inc, namespace hwpv).
 //
 // Kerosene's menu, as the addon fills it (the rows of host.inc), page by page: the same pages, links and rows as on
-// Windows, while the game goes on behind it, so the body is seen as it changes. It opens with a hotkey (F8, or RB +
+// Windows, while the game goes on behind it, so the body is seen as it changes. It opens with a hotkey (=, or RB +
 // d-pad right; PengVIn's Hotkeys tab changes them). On top: who is shaped and at what stage, always in view.
 //
 // Threads: keys and the pad come on PengVIn's input thread and are only queued here; the script thread's tick takes
@@ -10,7 +10,7 @@
 
 std::atomic<bool> g_open{false};
 pengvin_action_id_t g_openAction = 0;
-std::atomic<uint8_t> g_openKey{PENGVIN_VK_F8};  // the hotkey's key as PengVIn has it bound now (0: none)
+std::atomic<uint8_t> g_openKey{PENGVIN_VK_OEM_PLUS};  // the hotkey's key as PengVIn has it bound now (0: none)
 
 enum Cmd : uint8_t { C_TOGGLE, C_UP, C_DOWN, C_LEFT, C_RIGHT, C_BIG_LEFT, C_BIG_RIGHT, C_ENTER, C_BACK, C_PAGE_UP, C_PAGE_DOWN };
 struct Queued { Cmd cmd; bool pad; };
@@ -301,21 +301,29 @@ void menuLayout() {
 }
 
 // ---- input (PengVIn's input thread): only queued ----
+std::string keyName(uint8_t vk) {
+    if (vk >= PENGVIN_VK_F1 && vk <= PENGVIN_VK_F12) return "F" + std::to_string(vk - PENGVIN_VK_F1 + 1);
+    if (vk == PENGVIN_VK_OEM_PLUS) return "=";
+    if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) return std::string(1, char(vk));
+    char b[8];
+    snprintf(b, sizeof b, "0x%02X", vk);
+    return b;
+}
 bool onKey(uintptr_t, uint8_t vk, bool down, uint16_t repeats, uint8_t mods) {
     if (vk >= PENGVIN_VK_F1 && vk <= PENGVIN_VK_F12 && down && repeats == 0) {  // which function keys reach the mod at all: once each, in the log
         static std::atomic<uint32_t> seen{0};
         const uint32_t bit = 1u << (vk - PENGVIN_VK_F1);
         if (!(seen.fetch_or(bit) & bit)) {
             char b[120];
-            const uint8_t k = g_openKey.load(std::memory_order_relaxed);
-            if (k >= PENGVIN_VK_F1 && k <= PENGVIN_VK_F12) snprintf(b, sizeof b, "keys: F%d reached the mod (the menu's key is F%d)", vk - PENGVIN_VK_F1 + 1, k - PENGVIN_VK_F1 + 1);
-            else snprintf(b, sizeof b, "keys: F%d reached the mod (the menu's key is 0x%02X)", vk - PENGVIN_VK_F1 + 1, k);
+            snprintf(b, sizeof b, "keys: F%d reached the mod (the menu's key is %s)", vk - PENGVIN_VK_F1 + 1, keyName(g_openKey.load(std::memory_order_relaxed)).c_str());
             hostLog(PENGVIN_LOG_INFO, b);
         }
     }
     // The menu's key arrives here only when PengVIn's hotkey did not take it (it takes it before any mod): then this opens
     // and closes the menu instead, whatever modifier is held.
     if (vk == g_openKey.load(std::memory_order_relaxed) && vk != 0) {
+        static std::atomic<bool> told{false};
+        if (down && !told.exchange(true)) hostLog(PENGVIN_LOG_INFO, ("keys: the menu's key " + keyName(vk) + " reached the mod without PengVIn's hotkey taking it: the mod opens the menu itself").c_str());
         if (down && repeats == 0) pushCmd(C_TOGGLE, false);
         return true;
     }

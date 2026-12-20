@@ -1,6 +1,6 @@
 name = "Heavy Weight"
 version = "0.27.3"
 author = "blixifyyy"
-description = "Jason and Lucia get 14 body fat stages instead of 4: body, face and clothes grow with them. F8 opens its menu."
+description = "Jason and Lucia get 14 body fat stages instead of 4: body, face and clothes grow with them. = opens its menu."
 library = "libheavy_weight.so"
 abi = "1.4"

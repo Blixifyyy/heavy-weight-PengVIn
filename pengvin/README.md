@@ -17,7 +17,7 @@ This is the native PengVIn build. It runs on its own and doesn't need Kerosene.
 
 ## The menu
 
-Press **F8** in the game, or **RB + D-pad Right** on a controller. You can change both under Pause > Settings >
+Press **=** (the equals key) in the game, or **RB + D-pad Right** on a controller. You can change both under Pause > Settings >
 PengVIn > Mods, in Heavy Weight's section.
 
 The menu opens at the left edge of the screen and the game keeps running behind it, so you see the body change as you
@@ -50,8 +50,7 @@ for having a Body Shapes page open, and **Show Status** shows the status lines a
 2. Copy the `heavy-weight` folder into your PengVIn mods folder, the one chosen on the Launcher's Mods page.
 3. Switch Heavy Weight on there. It takes effect the next time you start the game.
 
-You need PengVIn with mod ABI 1.4 or newer, game build 1.0.2.1, and a Linux with glibc 2.38 or newer (Ubuntu 24.04,
-Fedora 39, Arch or newer).
+You need PengVIn with mod ABI 1.4 or newer and game build 1.0.2.1.
 
 ## Good to know
 
@@ -61,12 +60,13 @@ Fedora 39, Arch or newer).
 - **Faces:** the changed face is sent to the GPU through the game's own writeback, which PengVIn watches. If faces
   keep their normal shape, the log says why.
 - **The key does nothing:** pick another key for Open Heavy Weight Menu under Pause > Settings > PengVIn > Mods. The
-  log says which function keys reach the mod ("keys: F8 reached the mod"). A laptop may need Fn held for F8.
+  log says when the key reaches the mod ("keys: the menu's key = reached the mod"). The key also skips to the next radio
+  track in PengVIn's keyboard controls; while it opens the menu, it doesn't do that.
 - **Problems:** send `.pengvin/logs/heavy-weight.log` from the mods folder, and say which PengVIn version you use.
 
 ## Build
 
-On Linux you need g++ (GCC 9 or newer). Clone Kerosene beside this folder for its headers, then run `build.sh`:
+You need g++ (GCC 9 or newer). Clone Kerosene beside this folder for its headers, then run `build.sh`:
 
 ```
 git clone https://github.com/ACDevkit/Kerosene ../Kerosene

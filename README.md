@@ -9,7 +9,7 @@
 The game has four body fat levels. Heavy Weight adds ten more on top of them for Lucia and Jason: Chubby 1-4, High 1-5
 and Max. Eat too much and sleep, and they keep gaining. Train and eat less, and they lose it again, one stage a night.
 
-This is a native Linux mod for [PengVIn](https://app.radicle.at/nodes/seed.radicle.at/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b),
+This is a native mod for [PengVIn](https://app.radicle.at/nodes/seed.radicle.at/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b),
 with its own menu in the game. It runs on its own: no Kerosene or other loader needed.
 
 ## What it does
@@ -30,15 +30,13 @@ with its own menu in the game. It runs on its own: no Kerosene or other loader n
 3. Unzip it and copy the `heavy-weight` folder into your PengVIn mods folder, the one chosen on the Launcher's Mods page.
 4. Switch Heavy Weight on there. It takes effect the next time you start the game.
 
-You need:
-- PengVIn with mod ABI 1.4 or newer, running game build 1.0.2.1.
-- A Linux with glibc 2.38 or newer (Ubuntu 24.04, Fedora 39, Arch or newer).
+You need PengVIn with mod ABI 1.4 or newer, running game build 1.0.2.1.
 
 Don't use another body shape editor on Jason and Lucia at the same time: both want to shape the same body.
 
 ## The menu
 
-Press **F8** in the game, or **RB + D-pad Right** on a controller. Both can be changed under Pause > Settings > PengVIn >
+Press **=** (the equals key) in the game, or **RB + D-pad Right** on a controller. Both can be changed under Pause > Settings > PengVIn >
 Mods, in Heavy Weight's section.
 
 The menu opens at the side of the screen and the game keeps running behind it, so you see the body change as you move a
@@ -93,8 +91,9 @@ The game's own level is never set above what it was, so your saves go on working
 
 - **Saves:** stages follow your saves by watching PengVIn's save folder, `~/.local/share/PengVIn/<title>/saves`,
   profiles included. If your saves are somewhere else, start the game with `HEAVY_WEIGHT_SAVES=/path/to/saves`.
-- **The menu key does nothing:** pick another key for Open Heavy Weight Menu in PengVIn's Mods settings. A laptop may
-  need Fn held for F8. The log says which function keys reach the mod ("keys: F8 reached the mod").
+- **The menu key does nothing:** pick another key for Open Heavy Weight Menu in PengVIn's Mods settings. If you rebound it
+  before, that choice stays in place of =. The log says when the key reaches the mod ("keys: the menu's key = reached
+  the mod"). The = key is also PengVIn's next radio track; while it opens the menu, it doesn't skip tracks.
 - **Arms go through the hips:** Arms Avoid Hips works from Chubby 1 on, with Clothes Fit on, and needs an arm gap in the
   body at Max (Body Shapes > Pose, Physics, Weight; -11 means never pushed).
 - **Anything else:** send `.pengvin/logs/heavy-weight.log` from your mods folder, and say which PengVIn version you use.
@@ -147,7 +146,7 @@ least angle besides.
 
 ## Build
 
-Linux, g++ (GCC 9 or newer). The build needs Kerosene's sources beside this folder for their headers:
+You need g++ (GCC 9 or newer). The build needs Kerosene's sources beside this folder for their headers:
 
 ```
 git clone https://github.com/ACDevkit/Kerosene ../Kerosene
