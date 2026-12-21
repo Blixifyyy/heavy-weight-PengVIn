@@ -52,6 +52,11 @@ From 0.25: Lucia and Jason keep the bodies from the old lucia_fat_max.ini and ja
 
 ## Muscle levels
 
+<p>
+  <img src="screenshots/lucia-at-the-gym.jpg" height="300" alt="Lucia at a high muscle level, training at the gym">
+  <img src="screenshots/jason-muscles.jpg" height="300" alt="Jason at a high muscle level in the wardrobe">
+</p>
+
 The game has four strength levels (five for Lucia once the story gives her the fifth). Here they are Level 1 to 4, and the added ones go on from there:
 
 - At the game's top level a full workout ring gives one level more, and the ring starts again at 0/3. Jason goes to Level 10, Lucia to 11.
