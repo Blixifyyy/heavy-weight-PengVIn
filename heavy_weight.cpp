@@ -1024,7 +1024,7 @@ float shownMuscle(int w) {
     return w < 0 ? 0.f : musclePart(w, shownOurs(w));
 }
 float shownAdded(int w) { return w < 0 ? 0.f : addedPart(w, shownMuscle(w)); }  // (none at level 5)
-bool g_muscleOn = true;  // Muscle Stages
+constexpr bool g_muscleOn = true;  // muscle levels: always on (the menu's toggle is gone)
 // The stage the body was last dressed for, as the game's own levels show only then.
 int realOurs(int w) {
     const Dress& d = g_dress[w];
@@ -1640,6 +1640,23 @@ void skinTick(int who, uintptr_t ped) {
     }
 }
 void muscleForget();
+// Another mod holding the level (Kerosene's Lock Current Strength writes it back every 0.75 s, issue 13): the game's level
+// moved up again within moments of the mod's own write is no workout. The mod then leaves the level to it for a while.
+constexpr double kBounce = 3.0, kLeaveFor = 60.0;
+double g_musPutAt[2] = {-1e9, -1e9}, g_musLeaveUntil[2] = {};
+bool g_musHeldSaid[2] = {};
+// Making Gainz: her level before the mission, for the montage's end (the game steps the muscles up through it). Low: the game's
+// Enhanced; any other level gains 3 (Medium: Enhanced, High: Enhanced + 1 ...), up to the last.
+// Taken until the story first steps her muscles up (the mission's script can be there from a load on, so that alone says nothing).
+constexpr double kStoryGap = 120.0;  // a step this long without the story: over
+int g_montFrom[2] = {-1, -1};
+bool g_montStepped[2] = {};
+double g_storyAt[2] = {-1e9, -1e9};
+// The montage's scenes, counted as the story weight loss counts them (0 at its start: the fat drop, or the first muscle step in a
+// scene), with or without fat stages. The game's own steps (from Low): Medium at 0, High about 4, Max 8, Enhanced 16. Ours come
+// the same way while the game has her at Max: one level more at 4, two at 8, the third with Enhanced.
+struct Mont { bool on = false; int scenes = 0, musBefore = -1; double at = 0, done = -1e9; } g_mont;
+constexpr int kMontStep1 = 4, kMontStep2 = 8;
 // ---- the game's own levels set by hand (Tools) ----
 // The record takes the levels, and a timer of kind 6 has her dressed for them as after a change of the game's own.
 void setGameLevels(int w, int muscle, int fat) {  // -1: as it is
@@ -1654,6 +1671,7 @@ void setGameLevels(int w, int muscle, int fat) {  // -1: as it is
     const bool ok = recPut(S + 4, id) && recPut(S + 8, uint32_t(fat)) && recPut(S + 20, uint32_t(muscle)) && (muscle == int(f[5]) || recPut(S + 24, 0));
     storyForget();  // not the story's doing
     muscleForget();
+    g_musPutAt[w] = g_now, g_musLeaveUntil[w] = 0;  // a lock moving it back is no gain; tried again
     if (muscle != 3) g_st[w].mus = 0, g_dirty = true;
     g_pendOurs[w] = true;
     g_skinAt = 0;
@@ -1663,6 +1681,7 @@ void setGameLevels(int w, int muscle, int fat) {  // -1: as it is
 uintptr_t scriptAt(uint32_t name);
 extern bool g_cutscene;
 int g_fifthTest = -1;  // the offline tests' answer
+int g_gymTest = -1;    // the same, for the mission's script
 // ---- muscle stages: the game's workouts counted on past its Max --------------------------------------------------
 // The record: S+20 the muscle level, S+24 the points of the workout, S+28 the sections of the ring. Three sections at a level below the top
 // make the game raise it and begin at 0. At the top they only go 2 -> 3 and, with the next window, back to 2: there a stage of ours is
@@ -1674,6 +1693,7 @@ extern double g_healthUndo[2];
 struct MusSeen { uintptr_t S = 0; int muscle = 0, fat = 0, id = 0, steps = 0, before = -1; double at = 0; } g_mus[2];
 void muscleForget() { g_mus[0] = g_mus[1] = MusSeen{}; }
 constexpr uint32_t kGymMission = 0x931FA321;
+bool inGym() { return g_gymTest >= 0 ? g_gymTest != 0 : scriptAt(kGymMission) != 0; }
 bool fifthOpen() {  // the story has opened the fifth level: MISC::_CONDITION_IS_ACTIVE, as the fitness script asks it
     static double at = -10;
     static bool open = false;
@@ -1719,6 +1739,16 @@ void muscleTick(int w) {
     const MusSeen was = m;
     const bool same = was.S == S, moved = same && (was.muscle != muscle || was.id != id);
     if (muscle <= 3 && id != muscle * 4 + fat) return;  // halfway through a change
+    if (!same) g_montFrom[w] = -1, g_montStepped[w] = false;
+    const bool story = storyHolds(w);
+    if (story) g_storyAt[w] = g_now;
+    else if (g_montStepped[w] && !(w == LUCIA && g_mont.on) && g_now - g_storyAt[w] > kStoryGap) g_montStepped[w] = false;
+    if (same && story && !g_montStepped[w] && muscle > was.muscle && muscle <= 4) {
+        g_montStepped[w] = true;
+        logf("%s: the story steps her muscles up: level %d before it", whoName(w), g_montFrom[w]);
+    }
+    if (w == LUCIA && g_mont.on) g_montStepped[w] = true;
+    if (!g_montStepped[w] && muscle <= 3) g_montFrom[w] = muscle < 3 ? muscle + 1 : 4 + st.mus;
     // Levels are lost in a sleep, which is a scene too: told from the story's once it is over.
     if (same && was.muscle == 3 && muscle < 3 && st.mus > 0 && g_cutscene && !missionHolds(w)) return;
     // Once the game has found the fifth level open to her at fat Low, it gives it with fat too until it is started anew, though it has no
@@ -1730,9 +1760,29 @@ void muscleTick(int w) {
         if (st.mus > 0 && muscle < 3) logf("%s: muscle stages dropped: the game's level is below Max", whoName(w)), st.mus = 0, g_dirty = true;
         if (!noBody) return;
     }
+    if (w == LUCIA && same && g_mont.on && muscle == 3 && id == 12 + fat && g_montFrom[w] > 0) {  // the montage at the game's Max
+        const int want = std::min(topStage(w), g_montFrom[w] + (g_mont.scenes >= kMontStep1) + (g_mont.scenes >= kMontStep2));
+        if (want - 4 > st.mus) {
+            const int from = st.mus;
+            st.mus = want - 4, g_dirty = true, g_skinAt = 0;
+            skinPending(S, true);
+            logf("%s: muscles by the montage, scene %d: stage %d -> %d", whoName(w), g_mont.scenes, from + 4, st.mus + 4);
+        }
+    }
+    if (muscle > 3 && g_now < g_musLeaveUntil[w]) return;  // left to the other mod for now
+    const bool bounced = g_now - g_musPutAt[w] < kBounce;
+    auto leave = [&] {
+        g_musLeaveUntil[w] = g_now + kLeaveFor, m.at = g_now;
+        if (!g_musHeldSaid[w]) {
+            g_musHeldSaid[w] = true;
+            logf("%s: another mod holds the game's strength level (Kerosene's Lock Current Strength?): left to it, muscle stages not counted", whoName(w));
+            notifyf("%s's strength level is held by another mod (Kerosene: Training Levels > Lock Current Strength). Turn it off to use Heavy Weight's muscle levels", whoName(w));
+        }
+    };
     const int top = topOpen(w, muscle) - 4;
     auto put = [&](int level, int fatTo, int ring) {
         const int to = level * 4 + fatTo;
+        g_musPutAt[w] = g_now;
         if (level != muscle) g_healthUndo[w] = g_now + 1.5;
         const bool ok = recPut(S + 4, uint32_t(to)) && recPut(S + 8, uint32_t(fatTo)) && recPut(S + 20, uint32_t(level)) && recPut(S + 28, uint32_t(ring));
         m.muscle = level, m.fat = fatTo, m.id = to, m.steps = ring, m.at = g_now;
@@ -1744,6 +1794,7 @@ void muscleTick(int w) {
     };
     const int from = st.mus;
     if (noBody) {
+        if (bounced) { leave(); return; }
         const bool last = st.mus >= top;
         if (!last) ++st.mus;
         put(3, fat, last ? 3 : 0);
@@ -1766,12 +1817,17 @@ void muscleTick(int w) {
         }
         return;
     }
+    if (was.muscle <= 3 && muscle > 3 && storyEnhanced(w)) {  // the montage's end
+        m.before = w == LUCIA && g_mont.on && g_mont.musBefore >= 0 ? g_mont.musBefore : st.mus;
+        const int start = g_montFrom[w] > 0 ? g_montFrom[w] : (was.muscle == 3 ? 4 + st.mus : was.muscle + 1);  // (not known: as now)
+        const int to = start <= 1 ? 5 : std::min(topStage(w), start + 3);
+        st.mus = to > 5 ? to - 4 : 0;
+        if (st.mus != from) tell("by the mission", from);
+        logf("%s: the montage: level %d before the mission%s -> level %d", whoName(w), start, g_montFrom[w] > 0 ? "" : " (not seen: the level before Enhanced)", to);
+        return;
+    }
     if (was.muscle == 3 && muscle > 3) {
-        if (storyEnhanced(w)) {
-            m.before = st.mus;
-            if (st.mus > 0) st.mus = std::min(topStage(w) - 4, st.mus + 4), tell("by the mission", from);
-            return;
-        }
+        if (bounced) { leave(); return; }
         const bool last = st.mus >= top;
         if (!last) ++st.mus;
         put(3, 0, last ? 3 : 0);
@@ -2114,7 +2170,19 @@ double g_outfitAt = -1e9;     // when her clothes last changed
 Seen g_rise;                  // what she was before a muscle step in a cutscene, at .changed: with other clothes within a second, the montage
 constexpr int kScenes = 16, kEnhancedId = 16;
 constexpr double kSceneGap = 0.5, kStoryIdle = 1800.0, kStoryUndo = 900.0;
-void storyForget() { g_seen = g_rise = Seen{}, g_story = Story{}; }
+void storyForget() { g_seen = g_rise = Seen{}, g_story = Story{}, g_mont = Mont{}; }
+void montBegin(const char* why) {
+    State& st = g_st[LUCIA];
+    if (g_mont.musBefore >= 0 && g_now - g_mont.done < kStoryUndo && st.mus != g_mont.musBefore) {  // the mission begun again
+        logf("Lucia: the montage again: muscle stage %d -> %d, as before it", st.mus + 4, g_mont.musBefore + 4);
+        st.mus = g_mont.musBefore, g_dirty = true, g_skinAt = 0;
+    }
+    const int before = g_mont.musBefore >= 0 && g_now - g_mont.done < kStoryUndo ? g_mont.musBefore : st.mus;
+    g_mont = Mont{true, 0, before, g_now, -1e9};
+    logf("Lucia: the montage begins (%s): level %d before it", why, g_montFrom[LUCIA]);
+}
+// Only in the mission (its script): a sleep is a scene too, and the fat falls in one now and then.
+void montEnd() { if (g_mont.on) g_mont.on = false, g_mont.done = g_now; }
 // The stage after the scenes so far, told on top of the game's own level.
 void storySet(State& st, int level, const char* why) {
     Story& t = g_story;
@@ -2133,6 +2201,8 @@ void storyBegin(State& st, const Seen& was, int level) {
 void storyOutfit() {
     const bool next = g_now - g_outfitAt > kSceneGap;
     g_outfitAt = g_now;
+    if (!g_mont.on && g_rise.S && g_now - g_rise.changed < 1.0 && g_enabled && inGym()) montBegin("a muscle step and other clothes");
+    else if (g_mont.on && next && g_now - g_mont.at > kSceneGap) ++g_mont.scenes, g_mont.at = g_now;
     Story& t = g_story;
     if (!t.on && g_rise.S && g_now - g_rise.changed < 1.0 && g_enabled && g_st[LUCIA].extra > 0) {
         storyBegin(g_st[LUCIA], g_rise, g_seen.level);
@@ -2154,14 +2224,21 @@ void storyTick(const uint32_t* f) {
     const bool same = was.S == S, changed = same && (was.level != level || was.muscle != muscle || was.id != id);
     g_seen = {S, level, muscle, id, same && !changed ? was.changed : g_now};
     if (!same || !g_enabled) {
-        g_story = Story{};
+        g_story = Story{}, g_mont = Mont{};
         return;
     }
     Story& t = g_story;
+    if (g_mont.on && g_now - g_mont.at > kStoryIdle) montEnd();
     if (!changed) {
         if (t.on && g_now - t.at > kStoryIdle) t = Story{};
         return;
     }
+    if (id == kEnhancedId && was.id != kEnhancedId) montEnd();
+    else if (g_mont.on && level > was.level) {  // the fat back: the mission begun again
+        g_mont.on = false, g_mont.done = g_now;
+        if (st.mus != g_mont.musBefore) logf("Lucia: the montage begun again: muscle stage %d -> %d", st.mus + 4, g_mont.musBefore + 4), st.mus = g_mont.musBefore, g_dirty = true, g_skinAt = 0;
+    }
+    else if (!g_mont.on && g_cutscene && inGym() && (level < was.level || (muscle > was.muscle && g_now - g_outfitAt < 1.0))) montBegin(level < was.level ? "the fat drop" : "a muscle step");
     // the mission begun again without a load: back to what she had
     if (level >= was.level && muscle <= was.muscle && level == t.level && muscle == t.muscle && t.extra > 0 && (t.on || g_now - t.done < kStoryUndo)) {
         if (st.extra == t.now) {
@@ -5309,7 +5386,6 @@ void onLose(void*) { stepFat(-1); }
 void onResetExtra(void*) { g_st[menuWho()].extra = g_st[menuWho()].mus = 0, g_dirty = true; }
 void onEnabled(void*, int32_t v) { g_enabled = v != 0; }
 void onNames(void*, int32_t v) { g_namesOn = v != 0; }
-void onMuscleOn(void*, int32_t v) { g_muscleOn = v != 0, g_skinAt = 0, ++cfit::g_version; }
 void txtMuscle(void*, char* o, uint32_t n) {
     const int w = menuWho();
     const State& s = g_st[w];
@@ -5696,7 +5772,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "%s", WS_ID);
     snprintf(out->name, sizeof out->name, "Heavy Weight");
-    snprintf(out->version, sizeof out->version, "1.0.0");
+    snprintf(out->version, sizeof out->version, "1.1.0");
     return KEROSENE_OK;
 }
 
@@ -5730,8 +5806,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     const KeroItem bp = api->add_toggle(c, page, "Belly Physics", "The belly swings as the body moves, and the clothes over it too: nothing at the game's own sizes, more with every stage (how much: Edit Max Fat). Needs Clothes Fit on.", 1, onBelly, nullptr);
     const KeroItem hp = api->add_toggle(c, page, "Arms Avoid Hips", "Each arm is pushed softly off its own hip, butt and thigh when they come too close. How close they may come: "
                                         "Edit Max Fat. Needs Clothes Fit on.", 1, onHips, nullptr);
-    const KeroItem ms = api->add_toggle(c, page, "Muscle Levels", "Workouts go on past the game's Level 4: each full ring there is a level more, and skipped workouts take them back first.", 1, onMuscleOn, nullptr);
-    for (KeroItem i : {en, nm, cf, bp, hp, ms}) api->item_set_saved(c, i, 1);
+    for (KeroItem i : {en, nm, cf, bp, hp}) api->item_set_saved(c, i, 1);
     makePages(c, page);
     api->add_info(c, page, "Clothes Fit Now", "How far clothes are moved off the body now (the furthest point), and the shoulder width added.", txtFit, nullptr);
     const KeroMenu clothes = api->menu_create(c, "Heavy Weight Clothes");
@@ -5801,7 +5876,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     const bool early = !g_patched.empty();
     if (hookSaves()) logf("save watch: %d import(s) of CreateFileW in the layer hooked%s", int(g_patched.size()), early ? " since the plugin was loaded" : "");
     else logf("save watch: CreateFileW import not found: stages are not kept per save");
-    logf("Heavy Weight 1.0.0 started (data: %s)", dir);
+    logf("Heavy Weight 1.1.0 started (data: %s)", dir);
     return KEROSENE_OK;
 }
 

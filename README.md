@@ -24,8 +24,8 @@ Level 10 for Jason and Level 11 for Lucia.
 - Muscle shows on top of the fat, as the game has it for your level.
 - The Fitness app, the workout popup and the pause menu show the stage and the muscle level; the pause menu shows a weight to match.
 - Stages are kept per save slot.
-- Lucia's training mission ("Making Gainz"): the added fat stages go down scene by scene as the game takes her fat, and muscle
-  levels she already had past 4 grow with the steroids.
+- Lucia's training mission ("Making Gainz"): the added fat stages go down scene by scene as the game takes her fat, and her
+  muscles grow by three levels through the montage (from Low, as in the game: to Level 5).
 
 ## You need
 
@@ -41,7 +41,7 @@ Level 10 for Jason and Level 11 for Lucia.
    ![Copy the Kerosene folder and HeavyWeight.asi from the zip into your mods folder](screenshots/install.png)
 
 3. Start the game, open Kerosene's menu: Addons > Heavy Weight.
-   Belly Physics, Arms Avoid Hips, Clothes Fit, Muscle Levels and the stage names can be switched off there.
+   Belly Physics, Arms Avoid Hips, Clothes Fit and the stage names can be switched off there.
 
 Don't use Kerosene's own Wardrobe > Body Shape for Jason and Lucia at the same time: both want to shape the same body.
 
@@ -63,7 +63,11 @@ The game has four strength levels (five for Lucia once the story gives her the f
 - Skipped workouts take the added levels first, one at a time, as the game would take its own.
 - The game stays at its Max underneath, so fat can still come and go. Lucia's Level 5 is the game's own steroid-era body,
   and from 5 on her strength and health are the game's top values.
-- During Lucia's training mission and the two weeks after it, the game holds her at its fifth level: levels can still be gained there, not lost.
+- In Lucia's training mission she gains three levels, a scene at a time as the game raises its own: Medium ends at Level 5, High at 6,
+  Max at 7, Level 5 at 8 and so on up to 11. From Low it's the game's own way, to Level 5.
+- During the mission and the two weeks after it, the game holds her at its fifth level: levels can still be gained there, not lost.
+- Kerosene's Training Levels > Lock Current Strength holds the game's level itself and doesn't go with these: keep it off. The mod
+  notices it and leaves the level alone while it is on.
 - Each level is a share of the muscles you set in Edit Max Muscles; Replace Fat sets how much of the fat body the muscles take away, its weight
   included, and Weight Added what they add in the pause menu.
 
