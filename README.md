@@ -68,7 +68,7 @@ The sticks and the other buttons still reach the game, so you can walk and turn 
 - **Edit Max Fat** and **Edit Max Muscles:** the two body editors (below).
 - **Clothes Now Worn:** a size for each garment you have on, remembered for that garment.
 - **Tools:** add or take a fat stage or a muscle level by hand, preview any of them, and reload the settings files. **Menu Style** picks how the
-  menu looks (Heavy Weight, Classic, Compact, Glass or Bold) and **Menu Side** puts it on the left or right.
+  menu looks (PengVIn, Heavy Weight, Classic, Compact, Glass or Bold) and **Menu Side** puts it on the left or right.
 
 The same settings are also in PengVIn's own menu, under Pause > Settings > PengVIn > Mods > Heavy Weight.
 

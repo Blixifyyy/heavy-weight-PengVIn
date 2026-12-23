@@ -42,7 +42,7 @@ The sticks and the other buttons still reach the game, so you can walk and turn 
   one of their pages is open, the character you play shows that body. Your changes are saved when you leave the page.
 - **Clothes Now Worn:** a size for each garment you have on, remembered for that garment.
 - **Tools:** add or take a fat stage or a muscle level by hand, preview any of them, and reload the settings files. **Menu Style** changes
-  how this menu looks (Heavy Weight, Classic, Compact, Glass or Bold) and **Menu Side** puts it on the left or right.
+  how this menu looks (PengVIn, Heavy Weight, Classic, Compact, Glass or Bold) and **Menu Side** puts it on the left or right.
 
 The same settings are also under Pause > Settings > PengVIn > Mods > Heavy Weight. There, **Edit Max Fat** and **Edit Max
 Muscles** stand in for having an editor's page open, and **Show Status** shows the status lines as a message.
