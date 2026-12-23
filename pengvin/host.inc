@@ -229,6 +229,7 @@ size_t VirtualQuery(const void* at, MEMORY_BASIC_INFORMATION* out, size_t size) 
             out->RegionSize = m.hi - m.lo;
             out->State = MEM_COMMIT;
             out->Protect = out->AllocationProtect = m.protect;
+            out->Type = MEM_MAPPED;  // (a search reads only the pages in memory: K32QueryWorkingSetEx)
             return sizeof *out;
         }
         if (m.lo > a && m.lo < next) next = m.lo;
@@ -324,8 +325,9 @@ std::vector<std::vector<KeroItem>> g_order;  // each page's rows as the addon fi
 bool g_sealed = false;              // PengVIn takes no more settings
 KeroTickFn g_tick = nullptr;
 void* g_tickUser = nullptr;
-bool g_editOn = false;              // "Edit Body at Max" (PengVIn has no page open to tell)
-pengvin_config_id_t g_editId = 0;
+bool g_editOn = false;              // "Edit Max Fat" or "Edit Max Muscles" (PengVIn has no page open to tell)
+int g_editSet = 0;                  // which of the two: FAT, MUSCLE
+pengvin_config_id_t g_editId[2] = {0, 0};
 
 Item* item(KeroItem i) { return i >= 1 && i <= g_items.size() ? &g_items[i - 1] : nullptr; }
 std::string title(KeroMenu m) { return m >= 1 && m <= g_menus.size() ? g_menus[m - 1] : std::string(); }
@@ -335,13 +337,26 @@ std::string prefix(KeroMenu m) {
     if (t == "Heavy Weight") return "";
     if (t == "Heavy Weight Tools") return "Tools: ";
     if (t == "Heavy Weight Clothes") return "Clothes: ";
-    if (t == "Load a Default") return "Body Shapes: Load ";
-    if (t == "Heavy Weight Body Shapes") return "Body Shapes: ";
-    return "Body Shapes: " + t + ": ";
+    if (t == "Heavy Weight Max Fat") return "Max Fat: ";
+    if (t == "Heavy Weight Max Muscles") return "Max Muscles: ";
+    if (t == "Load Preset") {  // one for the fat, one for the muscles, made in that order
+        for (KeroMenu i = 1; i < m; ++i)
+            if (title(i) == t) return "Max Muscles: Load ";
+        return "Max Fat: Load ";
+    }
+    return t + ": ";  // ("Fat: Chest", "Muscles: Chest", "Muscles: Skin Detail Texture")
 }
 std::string keyOf(const Item& it) {
     std::string k;
-    for (char c : prefix(it.menu) + it.label) {
+    const std::string text = prefix(it.menu) + it.label;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        // ("Extra Fat +1" and "Extra Fat -1" are two settings)
+        if (c == '+' || (c == '-' && i + 1 < text.size() && isdigit(uint8_t(text[i + 1])))) {
+            if (!k.empty() && k.back() != '_') k += '_';
+            k += c == '+' ? "plus_" : "minus_";
+            continue;
+        }
         if (isalnum(uint8_t(c))) k += char(tolower(uint8_t(c)));
         else if (!k.empty() && k.back() != '_') k += '_';
     }
@@ -449,7 +464,15 @@ void cbStatus(uintptr_t, pengvin_config_id_t) {
     for (char c : s) line += c == '\n' ? std::string("; ") : std::string(1, c);
     toast("Heavy Weight: " + line, 9000);
 }
-void cbEdit(uintptr_t, pengvin_config_id_t, bool v) { g_editOn = v; }
+void cbEdit(uintptr_t set, pengvin_config_id_t, bool v) {  // (one of the two at a time)
+    const int s = set ? 1 : 0;
+    if (v) {
+        g_editOn = true, g_editSet = s;
+        if (g_editId[1 - s] && g_sealed) g_host->config.set_bool(g_host->config.ctx, g_editId[1 - s], false);
+    } else if (g_editSet == s) {
+        g_editOn = false;
+    }
+}
 
 // Every row there is, as one of PengVIn's settings; once, at the start.
 void seal() {
@@ -499,9 +522,7 @@ void seal() {
 
 // ---- KeroseneApiV1, as far as Heavy Weight uses it ----
 int32_t kRegisterTick(void*, KeroTickFn fn, void* user) { return g_tick = fn, g_tickUser = user, KEROSENE_OK; }
-KeroMenu kMenuCreate(void*, const char* t) {
-    for (size_t i = 0; i < g_menus.size(); ++i)
-        if (g_menus[i] == t) return KeroMenu(i + 1);
+KeroMenu kMenuCreate(void*, const char* t) {  // (each call a page of its own, as Kerosene's: two are called "Load Preset")
     g_menus.push_back(t ? t : "");
     g_order.emplace_back();
     return KeroMenu(g_menus.size());
@@ -640,11 +661,14 @@ void settleFiles() {
     const std::string from = g_modDir + "/settings/";
     for (const char* f : {"garments.ini", "faces.bin"})
         if (!exists(g_dataDir + f) && exists(from + f)) copyFile(from + f, g_dataDir + f);
-    mkdir((g_dataDir + "defaults").c_str(), 0755);
-    if (DIR* d = opendir((from + "defaults").c_str())) {  // the ready-made bodies: always the mod's own (a newer version brings new ones)
-        while (dirent* e = readdir(d))
-            if (fnmatch("*.ini", e->d_name, 0) == 0) copyFile(from + "defaults/" + e->d_name, g_dataDir + "defaults/" + e->d_name);
-        closedir(d);
+    // the ready-made bodies and muscles: always the mod's own (a newer version brings new ones)
+    for (const char* sub : {"defaults", "defaults/muscle"}) {
+        mkdir((g_dataDir + sub).c_str(), 0755);
+        if (DIR* d = opendir((from + sub).c_str())) {
+            while (dirent* e = readdir(d))
+                if (fnmatch("*.ini", e->d_name, 0) == 0) copyFile(from + sub + "/" + e->d_name, g_dataDir + sub + "/" + e->d_name);
+            closedir(d);
+        }
     }
 }
 
@@ -655,10 +679,10 @@ void onTick(uintptr_t, uint32_t, double dt, bool) {
     guarded([&] { menuInput(); });
     guarded([&] {
         // the body at Max follows the sliders while "Edit Body at Max" is on (Kerosene: while its page was in view)
-        if (g_editOn && !editBeat() && g_pagesWho != -2) {
+        if (g_editOn && !editBeat(g_editSet) && g_pagesWho != -2) {
             toast(g_pagesWho < 0 ? "Heavy Weight: play as Jason or Lucia to change the body at Max" : "Heavy Weight: no body at Max (the defaults folder is missing)");
             g_editOn = false;
-            if (g_editId) g_host->config.set_bool(g_host->config.ctx, g_editId, false);
+            if (g_editId[g_editSet]) g_host->config.set_bool(g_host->config.ctx, g_editId[g_editSet], false);
         }
         if (g_tick) g_tick(g_tickUser, dt);
     });
@@ -719,11 +743,16 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(const p
         if (c.register_button(c.ctx, view(std::string("show_status")), view(std::string("Show Status")),
                               view(std::string("Who is shaped, the stage, the game's own level, the save slot and the clothes fit now (a message, and the log).")), cbStatus, 0) == 0)
             hostLog(PENGVIN_LOG_WARN, "menu: the status button was refused");
-        g_editId = c.register_bool(c.ctx, view(std::string("edit_body_at_max")), view(std::string("Edit Body at Max")),
-                                   view(std::string("While on, the character you play has the body at Max, whatever the stage, and the Body Shapes settings below change it. "
-                                                    "It is saved when you switch this off.")),
-                                   false, cbEdit, 0);
-        if (g_editId) c.set_bool(c.ctx, g_editId, false);  // (each session starts with it off)
+        g_editId[0] = c.register_bool(c.ctx, view(std::string("edit_body_at_max")), view(std::string("Edit Max Fat")),
+                                      view(std::string("While on, the character you play has the body at Max fat, whatever the stage, and the Max Fat settings below change it. "
+                                                       "It is saved when you switch this off.")),
+                                      false, cbEdit, 0);
+        g_editId[1] = c.register_bool(c.ctx, view(std::string("edit_muscles_at_max")), view(std::string("Edit Max Muscles")),
+                                      view(std::string("While on, the character you play has the muscles at Max, on the fat it has, and the Max Muscles settings below change them. "
+                                                       "They are saved when you switch this off.")),
+                                      false, cbEdit, 1);
+        for (pengvin_config_id_t id : g_editId)
+            if (id) c.set_bool(c.ctx, id, false);  // (each session starts with them off)
 
         // The menu in the game: "=" (the function keys didn't reach the mod for some players), or RB + d-pad right.
         pengvin_action_desc_t a{};
@@ -740,9 +769,8 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(const p
 
         if (kerosene_addon_init(&g_kapi) != KEROSENE_OK) return hostLog(PENGVIN_LOG_ERROR, "the addon did not start"), false;
         // The pages of Body Shapes are Jason's or Lucia's: both are made now, as PengVIn takes settings only at the start.
-        makeParts(JASON);
-        makeParts(LUCIA);
-        makeParts(-1);
+        for (int who : {int(JASON), int(LUCIA), -1})
+            for (int set : {int(FAT), int(MUSCLE)}) makeParts(who, set);
         g_pagesWho = -2;
         addLookRows();  // (Tools: Menu Style and Menu Side, the in-game menu's own)
         seal();

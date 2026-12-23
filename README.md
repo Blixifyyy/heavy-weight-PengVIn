@@ -11,6 +11,9 @@
 The game has four body fat levels. Heavy Weight adds ten more on top of them for Lucia and Jason: Chubby 1-4, High 1-5
 and Max. Eat too much and sleep, and they keep gaining. Train and eat less, and they lose it again, one stage a night.
 
+It does the same for muscle. Past the game's top strength level, every full workout ring is one more muscle level, up to
+Level 10 for Jason and Level 11 for Lucia.
+
 This is a native mod for [PengVIn](https://app.radicle.at/nodes/seed.radicle.at/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b),
 with its own menu in the game. It runs on its own: no Kerosene or other loader needed.
 
@@ -18,10 +21,15 @@ with its own menu in the game. It runs on its own: no Kerosene or other loader n
 
 - The body, face and clothes follow the stage. That covers the character you play, the companion, the wardrobe and the
   pause menu.
-- A body editor with ready-made bodies: Apple, Hourglass and Pear for Lucia, and one for Jason.
+- Body editors for both fat and muscles, with presets: Apple, Hourglass and Pear for Lucia, Default and Beer Belly for
+  Jason, and The Juice and Buffed for their muscles.
+- Muscle levels 1-11 (below), with the skin detail of the game's strongest bodies.
 - Belly physics, arms that rest against the hips instead of going through them, and fit settings for each garment.
 - Muscle shows on top of the fat, as the game has it for your level.
-- The Fitness app and the pause menu show the stage's name, and the pause menu shows a weight to match.
+- The Fitness app, the workout popup and the pause menu show the stage and the muscle level, and the pause menu shows a
+  weight to match.
+- Lucia's training mission ("Making Gainz"): the added fat stages go down scene by scene as the game takes her fat, and
+  her muscles grow by three levels through the montage.
 - Stages are kept for each save.
 
 ## Install
@@ -57,31 +65,58 @@ stage.
 The sticks and the other buttons still reach the game, so you can walk and turn the camera while the menu is open.
 
 - **First page:** switch the mod, the stage names, Clothes Fit, Belly Physics and Arms Avoid Hips on or off.
-- **Body Shapes:** shapes the body at Max (below).
+- **Edit Max Fat** and **Edit Max Muscles:** the two body editors (below).
 - **Clothes Now Worn:** a size for each garment you have on, remembered for that garment.
-- **Tools:** gain or lose a stage by hand, preview any stage, and reload the settings files. **Menu Style** picks how the
+- **Tools:** add or take a fat stage or a muscle level by hand, preview any of them, and reload the settings files. **Menu Style** picks how the
   menu looks (Heavy Weight, Classic, Compact, Glass or Bold) and **Menu Side** puts it on the left or right.
 
 The same settings are also in PengVIn's own menu, under Pause > Settings > PengVIn > Mods > Heavy Weight.
 
-## Body Shapes
+## Muscle levels
 
-Body Shapes sets the body at Max for the character you play: chest, belly, hips, butt, legs, arms, back, neck and face,
-how the arms hang, how the belly swings, and the weight the pause menu shows. The stages below grow evenly towards it.
+<p align="center">
+  <img src="screenshots/lucia-at-the-gym.jpg" width="45.2%" alt="Lucia at a high muscle level, training at the gym">
+  <img src="screenshots/jason-muscles.jpg" width="53.4%" alt="Jason at a high muscle level in the wardrobe">
+</p>
 
-- While one of its pages is open, the character has that body, whatever their stage, so you see every change at once.
-  The weight at the top of the menu follows the Weight slider. Leaving the page saves it.
-- **Load a Default** starts from a ready-made body. **Undo Changes** takes back everything since you opened the page.
+The game has four strength levels, and five for Lucia once the story gives her the fifth. Here they are Level 1 to 4, and
+the added ones go on from there:
+
+- At the game's top level a full workout ring gives one level more, and the ring starts again at 0/3. Jason goes to Level
+  10, Lucia to 11.
+- Skipped workouts take the added levels first, one at a time, as the game would take its own.
+- The game stays at its Max underneath, so fat can still come and go.
+- In Lucia's training mission she gains three levels, a scene at a time as the game raises its own. During the mission
+  and the two weeks after it, the game holds her at its fifth level: levels can still be gained there, not lost.
+- Another mod's strength lock holds the game's level itself and doesn't go with these: keep it off. The mod notices it
+  and leaves the level alone while it is on.
+- Each level is a share of the muscles you set in Edit Max Muscles.
+
+## Editing the bodies
+
+The menu has two editors for the character you play:
+
+- **Edit Max Fat:** the body at the top fat stage. Chest, belly, hips, butt, legs, arms, back, neck and face, how the arms
+  hang, how the belly swings, and the weight the pause menu shows. The stages below grow evenly towards it.
+- **Edit Max Muscles:** the muscles at the top level, on top of whatever fat they have. **Replace Fat** sets how much of
+  the fat body the muscles take away, **Weight Added** what they add in the pause menu, and **Skin Detail Texture** which
+  of the game's skin detail maps each level gets.
+
+While one of their pages is open, the character has that body, so you see every change at once. The weight at the top of
+the menu follows the Weight slider. Leaving the page saves it. **Load Preset** starts from a ready-made one (Default
+Vanilla: nothing added), and **Undo Changes** takes back everything since you opened the page.
 
 ## Make it yours
 
 The files in your mods folder's `.pengvin/data/heavy-weight/` can be edited while the game runs; then use Tools > Reload
 Settings Files.
-- `presets`: your own bodies at Max, written by Body Shapes. Delete one to go back to the ready-made body.
-- `defaults`: the ready-made bodies. Lucia starts as `lucia_apple.ini`, Jason as `jason_default.ini`. A file of your own
-  here, such as `lucia_very_round.ini`, shows up under Load a Default as "Very Round". The values: `body.*` percent,
-  `face.*` percent, `fit.arms_out` degrees, `fit.arm_gap` and `fit.arm_gap_no_muscle` cm, `fit.shoulder_w` cm,
-  `physics.belly*` percent, `stats.weight` pounds.
+- `presets`: your own bodies, written by the editors (`<who>_14.ini` fat, `<who>_muscle.ini` muscles). Delete one to go
+  back to the preset.
+- `defaults` and `defaults/muscle`: the presets. Lucia starts as `lucia_pear.ini` and `lucia_the_juice.ini`, Jason as
+  `jason_default.ini` and `jason_buffed.ini`. A file of your own here, such as `lucia_very_round.ini`, shows up under Load
+  Preset as "Very Round". The values: `body.*` percent, `face.*` percent, `fit.arms_out` degrees, `fit.arm_gap` and
+  `fit.arm_gap_no_muscle` cm, `fit.shoulder_w` cm, `physics.belly*` percent, `stats.weight` pounds, `mix.less_fat`
+  (Replace Fat) percent, `skin.*` the muscle levels' skin detail.
 - `garments.ini`: clothes sizes, made on the Clothes Now Worn page.
 
 ## Remove
@@ -97,7 +132,7 @@ The game's own level is never set above what it was, so your saves go on working
   before, that choice stays in place of =. The log says when the key reaches the mod ("keys: the menu's key = reached
   the mod"). The = key is also PengVIn's next radio track; while it opens the menu, it doesn't skip tracks.
 - **Arms go through the hips:** Arms Avoid Hips works from Chubby 1 on, with Clothes Fit on, and needs an arm gap in the
-  body at Max (Body Shapes > Pose, Physics, Weight; -11 means never pushed).
+  body at Max (Edit Max Fat > Pose, Physics, Weight; -11 means never pushed).
 - **Anything else:** send `.pengvin/logs/heavy-weight.log` from your mods folder, and say which PengVIn version you use.
 
 ## How it works
@@ -113,10 +148,15 @@ gains or loses one. The mod listens in on that:
 - At **High**, a night that would go to Max is put back to High, and one of the mod's stages is added instead. So the game
   stays at High while the stages go on above it: Chubby 1-4, High 1-5, Max.
 - A night of losing takes the mod's stages off first, one at a time. When none are left, the game's own loss happens.
+- A character found at the game's own Max (an old save, another mod) is put to High with one stage added: the same stage.
+
+Muscles work the same way: the fitness script's ring and level are watched, and at the top a full ring becomes one of the
+mod's levels while the game stays at its Max. A level the game takes for a skipped workout is given back and one of the
+mod's goes instead.
 
 The body itself is a set of named controls (belly fat, hip width, calf muscle..), each a number. Whenever the game writes
-its own body, the mod puts the stage's numbers in their place. The game's own Max is the start and the body from Body
-Shapes (or the ready-made one) is the end; the stages between are blended evenly. Fat and shape are replaced, muscle is
+its own body, the mod puts the stage's numbers in their place. The game's own Max is the start and the body from Edit Max
+Fat (or the preset) is the end; the stages between are blended evenly. Fat and shape are replaced, muscle is
 added to what the game has for your muscle level. The wardrobe's and the pause menu's copies of a character are found
 and shaped the same way.
 

@@ -69,6 +69,10 @@ typedef union {
 #define PAGE_NOACCESS 0x01
 #define PAGE_READONLY 0x02
 #define PAGE_READWRITE 0x04
+#define PAGE_WRITECOPY 0x08
+#define PAGE_EXECUTE_WRITECOPY 0x80
+#define MEM_PRIVATE 0x20000
+#define MEM_MAPPED 0x40000
 #define PAGE_EXECUTE 0x10
 #define PAGE_EXECUTE_READ 0x20
 #define PAGE_EXECUTE_READWRITE 0x40
@@ -126,7 +130,26 @@ struct MEMORY_BASIC_INFORMATION {
     size_t RegionSize;
     DWORD State, Protect, Type;
 };
-size_t VirtualQuery(const void* at, MEMORY_BASIC_INFORMATION* out, size_t size);  // from /proc/self/maps
+size_t VirtualQuery(const void* at, MEMORY_BASIC_INFORMATION* out, size_t size);  // from /proc/self/maps (Type: always MEM_MAPPED)
+// Which pages are in memory now (K32QueryWorkingSetEx): mincore. The pages asked for follow each other, as the caller's do.
+struct PSAPI_WORKING_SET_EX_INFORMATION {
+    void* VirtualAddress;
+    struct { bool Valid; } VirtualAttributes;
+};
+inline BOOL K32QueryWorkingSetEx(HANDLE, PSAPI_WORKING_SET_EX_INFORMATION* ws, DWORD bytes) {
+    const size_t n = bytes / sizeof *ws;
+    if (!n) return TRUE;
+    const uintptr_t first = (uintptr_t)ws[0].VirtualAddress;
+    for (size_t i = 0; i < n; ++i)
+        if ((uintptr_t)ws[i].VirtualAddress != first + i * 0x1000) return FALSE;
+    unsigned char vec[4096];
+    for (size_t at = 0; at < n; at += sizeof vec) {
+        const size_t m = n - at < sizeof vec ? n - at : sizeof vec;
+        if (mincore((void*)(first + at * 0x1000), m * 0x1000, vec) != 0) return FALSE;
+        for (size_t i = 0; i < m; ++i) ws[at + i].VirtualAttributes.Valid = (vec[i] & 1) != 0;
+    }
+    return TRUE;
+}
 void* VirtualAlloc(void* at, size_t size, DWORD type, DWORD protect);              // read and write only
 inline BOOL VirtualProtect(void*, size_t, DWORD, DWORD*) { return FALSE; }      // (code is changed by PengVIn alone)
 inline HANDLE GetCurrentProcess() { return (HANDLE)(intptr_t)-1; }
