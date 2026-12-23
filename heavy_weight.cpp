@@ -1137,6 +1137,29 @@ bool g_evLockInit = false;
 struct SaveEvent { bool load; int slot; ULONGLONG t; };  // t: the real time, as the ticks stop in the pause menu
 std::vector<SaveEvent> g_events;
 
+// The ticks stop in the pause menu, so a save made there and the game quit from the same menu was never heard of: its slot
+// kept the stages of the save before it. So the hook itself adds the slot's rows to saves.ini (the last row of a slot
+// counts), from what the last tick left here. The next tick, if one comes, writes the whole file anyway. Under g_evLock.
+struct LastStages { bool ok = false; std::string file; int v[2][4] = {}; } g_last;
+int g_hookSlot = -1;
+ULONGLONG g_hookSlotT = 0;
+void addSlotRows(int slot) {
+    if (!g_last.ok) return;
+    const ULONGLONG t = GetTickCount64();
+    if (slot == g_hookSlot && t - g_hookSlotT < 2000) return;  // the other files of the same save
+    // one other slot was read since the last tick: likely a load, and then these aren't the stages of this save
+    std::set<int> read;
+    for (const SaveEvent& e : g_events)
+        if (e.load && e.slot != slot) read.insert(e.slot);
+    if (read.size() == 1) return;
+    std::ofstream f(g_last.file, std::ios::app);
+    for (int w = 0; w < 2; ++w) {
+        const int* v = g_last.v[w];
+        f << slot << "." << whoKey(w) << "=" << v[0] << "," << v[1] << "," << v[2] << "," << v[3] << "\n";
+    }
+    g_hookSlot = slot, g_hookSlotT = t;
+}
+
 int slotOf(const wchar_t* path) {
     const wchar_t* s = wcsstr(path, L"\\saves\\");
     if (!s) s = wcsstr(path, L"/saves/");
@@ -1164,6 +1187,7 @@ void noteFile(const wchar_t* path, DWORD access, DWORD disp) {
     EnterCriticalSection(&g_evLock);
     if (g_events.size() >= 64) g_events.erase(g_events.begin());  // (the last ones count)
     g_events.push_back({load, slot, GetTickCount64()});
+    if (writing) addSlotRows(slot);
     LeaveCriticalSection(&g_evLock);
 }
 HANDLE WINAPI hookCreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
@@ -1231,6 +1255,11 @@ void loadSlots() {
     }
 }
 void saveSlots() {
+    struct Lock {  // (the save hook adds to the file from the layer's thread)
+        const bool on = g_evLockInit;
+        Lock() { if (on) EnterCriticalSection(&g_evLock); }
+        ~Lock() { if (on) LeaveCriticalSection(&g_evLock); }
+    } lock;
     std::ofstream f(g_dir + "saves.ini", std::ios::trunc);
     f << "# Heavy Weight per save slot (SARC number): <slot>.<who>=<vanilla fat level>,<added fat stages>,<added muscle stages>,<vanilla muscle level>\n";
     for (int w = 0; w < 2; ++w)
@@ -1273,6 +1302,18 @@ void applyLoad(int slot) {
 void keepStages(int slot) {
     for (int w = 0; w < 2; ++w) g_slot[w][slot] = {g_st[w].vanilla, g_st[w].extra, g_st[w].mus, g_muscleKnown[w] ? g_st[w].muscle : -1};
     saveSlots();
+}
+// At the end of every tick: what a save made before the next one goes with (see addSlotRows). Not while a load may be under way.
+void leaveStages() {
+    if (!g_evLockInit) return;
+    EnterCriticalSection(&g_evLock);
+    g_last.ok = g_firstPedSeen && g_candidate < 0 && g_burst.empty();
+    if (g_last.file.empty()) g_last.file = g_dir + "saves.ini";
+    for (int w = 0; w < 2; ++w) {
+        const int v[4] = {g_st[w].vanilla, g_st[w].extra, g_st[w].mus, g_muscleKnown[w] ? g_st[w].muscle : -1};
+        std::copy(v, v + 4, g_last.v[w]);
+    }
+    LeaveCriticalSection(&g_evLock);
 }
 void dropCandidate() {
     g_candidate = -1;
@@ -5211,7 +5252,10 @@ void tick(void*, double dt) {
         if (!hookMakeText()) logf("the page's weight: game+%X isn't what 1.0.2.1 has: the pause menu shows the game's weight", kMakeText);
     }
     struct Publish {  // whatever way the tick ends, the hook gets the values held now (none when nothing is held)
-        ~Publish() { if (g_setHooked) publishSubs(!g_enabled); }
+        ~Publish() {
+            if (g_setHooked) publishSubs(!g_enabled);
+            leaveStages();
+        }
     } publish;
 
     Ped me;
@@ -5772,7 +5816,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "%s", WS_ID);
     snprintf(out->name, sizeof out->name, "Heavy Weight");
-    snprintf(out->version, sizeof out->version, "1.1.0");
+    snprintf(out->version, sizeof out->version, "1.1.1");
     return KEROSENE_OK;
 }
 
@@ -5876,7 +5920,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     const bool early = !g_patched.empty();
     if (hookSaves()) logf("save watch: %d import(s) of CreateFileW in the layer hooked%s", int(g_patched.size()), early ? " since the plugin was loaded" : "");
     else logf("save watch: CreateFileW import not found: stages are not kept per save");
-    logf("Heavy Weight 1.1.0 started (data: %s)", dir);
+    logf("Heavy Weight 1.1.1 started (data: %s)", dir);
     return KEROSENE_OK;
 }
 
