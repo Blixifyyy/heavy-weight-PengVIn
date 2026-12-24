@@ -1,7 +1,8 @@
 // Heavy Weight: a Kerosene addon (GTA VI, Xbox Series build 1.0.2.1 under larp / Vodka) that extends the game's four
-// body-fat levels to fourteen stages for Lucia and Jason.
+// body-fat levels to eighteen stages for Lucia and Jason.
 //
-//   0 Low        vanilla Low
+//   17..14 Min, Low 1-3         blended from vanilla Low to the body at Min: the player's own (Edit Min Fat), else the default one
+//   0 Low 4      vanilla Low
 //   1 Medium 1   vanilla Medium
 //   2 Medium 2   vanilla High
 //   3 Medium 3   vanilla Max
@@ -18,10 +19,11 @@
 // 000069: the character object's field 72 holds it; +8 the fat level, +12 the change pending for the night), found in
 // memory in the background. At night the script adds the pending step to the level and reports it with
 // STATS::_STAT_HUMAN_ATTRIBUTE_CHANGED before it sets the body from the level; that report is hooked, so:
-//   High -> Max      the level is put back to High, extra + 1 (the game's gain notification still shows)
+//   any gain         the game's own, up to its Max; with extra < 0 (below Low): the level is put back, extra + 1
 //   any loss         with extra > 0: the level is put back, extra - 1; with extra 0 the game's own loss
-//   Max -> High      (saves from before 0.5) let through; one the mod staged itself adds the level to extra
-// So below High the game is in charge; from High on the game stays at High and the stages go on above it.
+// At Max the game counts calories but allows no surplus (a flag in its table) and has no step for the night: the flag is
+// taken away, and a night with a surplus is seen by the calories it clears: extra + 1 (calTick). So up to Max the game is in
+// charge; from there on it stays at Max and the stages go on above it. Low is the same the other way round: extra - 1, to Min.
 //
 // Body controls (game build 1.0.2.1): the method and addresses are those of Kerosene's Body Shape (src/bodyshape.cpp),
 // which credits the Modmee Character Editor and the research of KLVS and Z-ROX (GPL-3.0-or-later).
@@ -77,9 +79,16 @@ void notifyf(const char* fmt, ...) {
 // ============================================================================================
 //  Stages
 // ============================================================================================
-constexpr int kStages = 14, kVanillaMax = 3;
-const char* const kStageName[kStages] = {"Low",      "Medium 1", "Medium 2", "Medium 3", "Chubby 1", "Chubby 2", "Chubby 3",
-                                         "Chubby 4", "High 1",   "High 2",   "High 3",   "High 4",   "High 5",   "Max"};
+// Up from the game's Low: 0..13. Below it: 14..17, the further down the higher (Low 3 .. Min).
+constexpr int kStages = 14, kVanillaMax = 3, kLows = 4, kAllStages = kStages + kLows, kLowest = kAllStages - 1;
+const char* const kStageName[kAllStages] = {"Low 4",    "Medium 1", "Medium 2", "Medium 3", "Chubby 1", "Chubby 2", "Chubby 3",
+                                         "Chubby 4", "High 1",   "High 2",   "High 3",   "High 4",   "High 5",   "Max",
+                                         "Low 3",    "Low 2",    "Low 1",    "Min"};
+bool overMax(int stage) { return stage > kVanillaMax && stage < kStages; }
+int gameLevel(int stage) { return stage >= kStages ? 0 : std::min(stage, int(kVanillaMax)); }  // the game's own level under a stage
+float lowPart(int stage) { return stage >= kStages ? float(stage - kStages + 1) / float(kLows) : 0.f; }  // from the game's Low (0) to Min (1)
+int stageOrder(int i) { return i < kLows ? kLowest - i : i - kLows; }        // the i-th from the thinnest on
+int stagePlace(int stage) { return stage >= kStages ? kLowest - stage : stage + kLows; }
 const char* const kVanillaName[4] = {"Low", "Medium", "High", "Max"};
 
 // ============================================================================================
@@ -303,20 +312,26 @@ Body g_body[2];
 bool g_bodyDirty[2] = {};  // to be written
 // The muscles at Max, beyond the game's: the same rows, but every one of them adds to what the body has without them (at the
 // game's Muscle Max and whatever fat). presets\\<who>_muscle.ini is the user's, defaults\\muscle\\*.ini what can be loaded.
-enum Part14 { FAT = 0, MUSCLE = 1 };
-Body g_muscle[2];
-bool g_muscleDirty[2] = {};
-Body& bodyOf(int set, int who) { return set == MUSCLE ? g_muscle[who] : g_body[who]; }
-bool& dirtyOf(int set, int who) { return set == MUSCLE ? g_muscleDirty[who] : g_bodyDirty[who]; }
+// The body at Min: the same rows, added to what the character has at the game's Low (whatever muscles). presets\\<who>_min.ini,
+// defaults\\min\\*.ini. None: the game's Low.
+enum Part14 { FAT = 0, MUSCLE = 1, LEAN = 2, SETS = 3 };
+Body g_muscle[2], g_lean[2];
+bool g_muscleDirty[2] = {}, g_leanDirty[2] = {};
+const char* const kSetFile[SETS] = {"_14.ini", "_muscle.ini", "_min.ini"};
+const char* const kSetDir[SETS] = {"defaults\\", "defaults\\muscle\\", "defaults\\min\\"};
+const char* const kSetName[SETS] = {"body", "muscles", "body at Min"};
+Body& bodyOf(int set, int who) { return set == MUSCLE ? g_muscle[who] : set == LEAN ? g_lean[who] : g_body[who]; }
+bool& dirtyOf(int set, int who) { return set == MUSCLE ? g_muscleDirty[who] : set == LEAN ? g_leanDirty[who] : g_bodyDirty[who]; }
 const std::pair<const char*, float> kMuscleStart[] = {{"body.upper_arm_muscle", 60.f}, {"body.triceps", 30.f}, {"body.forearm_muscle", 40.f}, {"body.shoulder_muscle", 30.f},
                                                       {"body.back_muscle", 30.f}, {"body.chest_muscle", 40.f}, {"body.neck_muscle", 10.f}, {"body.thigh_muscle", 40.f},
                                                       {"body.calf_muscle", 40.f}, {"body.butt_muscle", 20.f}};
 struct Shipped { const char* file; const char* old; };
 const Shipped kShipped[2] = {{"jason_default.ini", "jason_fat_max.ini"}, {"lucia_pear.ini", "lucia_fat_max.ini"}};
 const char* const kShippedMuscle[2] = {"jason_buffed.ini", "lucia_the_juice.ini"};
+const char* const kShippedLean[2] = {"jason_underweight.ini", "lucia_underweight.ini"};
 const Vals kNothing = {{"body.chest_muscle", 0.f}};
 void shapesChanged();  // (the clothes' part binds again, the pause menu's weights follow)
-std::string bodyFile(int who, int set = 0) { return g_dir + "presets\\" + whoKey(who) + (set ? "_muscle.ini" : "_14.ini"); }
+std::string bodyFile(int who, int set = 0) { return g_dir + "presets\\" + whoKey(who) + kSetFile[set]; }
 bool fileVals(const std::string& path, int who, Vals& v, std::string* name = nullptr, bool muscle = false) {
     bool ok = false;
     const auto kv = readIni(path, &ok);
@@ -351,12 +366,19 @@ void loadShapes() {
         if (!own && !made) m = muscleStart(w);
         g_muscle[w].v = m, g_muscle[w].s = compile(m, w), g_muscleDirty[w] = false;
         logf("%s's muscles at Max: %s", whoName(w), own ? "own" : made ? kShippedMuscle[w] : "the start values");
+        Vals l;
+        const bool ownLow = fileVals(bodyFile(w, LEAN), w, l, nullptr, true);
+        const bool madeLow = !ownLow && fileVals(g_dir + kSetDir[LEAN] + kShippedLean[w], w, l, nullptr, true);
+        if (!ownLow && !madeLow) l = kNothing;
+        g_lean[w].v = l, g_lean[w].s = compile(l, w), g_leanDirty[w] = false;
+        logf("%s's body at Min: %s", whoName(w), ownLow ? "own" : madeLow ? kShippedLean[w] : "the game's Low");
     }
     shapesChanged();
 }
 std::string bodyText(int who, const Vals& v, int set = 0) {
-    std::string t = std::string(set ? "# Heavy Weight: the added muscles of " : "# Heavy Weight: the body of ") + whoName(who) + " at Max. Written by " +
-                    (set ? "Edit Max Muscles" : "Edit Max Fat") + " in the addon's menu.\r\n"
+    const bool mus = set == MUSCLE;
+    std::string t = std::string(mus ? "# Heavy Weight: the added muscles of " : "# Heavy Weight: the body of ") + whoName(who) + (set == LEAN ? " at Min" : " at Max") + ". Written by " +
+                    (mus ? "Edit Max Muscles" : set == LEAN ? "Edit Min Fat" : "Edit Max Fat") + " in the addon's menu.\r\n"
                     "# After a change by hand: Tools > Reload Settings Files.\r\n";
     auto row = [&](const std::string& key) {
         auto it = v.find(key);
@@ -365,7 +387,7 @@ std::string bodyText(int who, const Vals& v, int set = 0) {
         snprintf(b, sizeof b, "%s.%s=%g\r\n", whoKey(who), key.c_str(), double(it->second));
         t += b;
     };
-    t += set ? "# Body, percent, on top of the game's Muscle Max and the fat of the time.\r\n" : "# Body, percent, on top of the character's own.\r\n";
+    t += set == LEAN ? "# Body, percent, on top of the character's at the game's Low. Below 0: less.\r\n" : mus ? "# Body, percent, on top of the game's Muscle Max and the fat of the time.\r\n" : "# Body, percent, on top of the character's own.\r\n";
     for (const Control& c : kControls) row(std::string("body.") + c.key);
     t += "# Face fat, percent: cheeks, jaw (jowls), chin (double chin). 0 is none, up to 200.\r\n";
     for (const char* f : kFacePart) row(std::string("face.") + f);
@@ -378,8 +400,8 @@ std::string bodyText(int who, const Vals& v, int set = 0) {
     row("fit.arm_gap"), row("fit.arm_gap_no_muscle");
     t += "# How the belly swings (percent), and the weight in the pause menu (pounds).\r\n";
     for (const char* k : {"physics.belly", "physics.belly_soft", "physics.belly_rest", "stats.weight"}) row(k);
-    if (set) t += "# How much of the body at Max fat the muscles at Max take away, percent: 0 none, 100 all of it.\r\n", row("mix.less_fat");
-    if (set) {
+    if (mus) t += "# How much of the body at Max fat the muscles at Max take away, percent: 0 none, 100 all of it.\r\n", row("mix.less_fat");
+    if (mus) {
         t += "# The skin detail (normal map). Without fat our stages have the one of Enhanced; from the stage steroids_from on (5-11, 12: never) the one with steroids.\r\n"
              "# On top of fat: the game's own for Muscle Max, from the stage fat_from on (5-11, 12: never) the one of fat_map:\r\n"
              "# 0 Plain, 1 muscle Level 2, 2 Level 3, 3 Level 4, 4 Level 5 (Enhanced), 5 Level 5 with steroids.\r\n";
@@ -397,12 +419,12 @@ void saveBody(int who, int set = 0) {
     f.close();
     const bool ok = f.good() && MoveFileExA(tmp.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING);
     dirtyOf(set, who) = false;
-    logf(ok ? "%s's %s saved" : "%s's %s could not be saved", whoName(who), set ? "muscles" : "body");
+    logf(ok ? "%s's %s saved" : "%s's %s could not be saved", whoName(who), kSetName[set]);
 }
 struct Default { std::string name; Vals v; };
 std::vector<Default> listDefaults(int who, int set = 0) {
     std::vector<Default> out;
-    const std::string at = g_dir + (set ? "defaults\\muscle\\" : "defaults\\");
+    const std::string at = g_dir + kSetDir[set];
     out.push_back({"Default Vanilla", kNothing});
     WIN32_FIND_DATAA fd{};
     const HANDLE h = FindFirstFileA((at + "*.ini").c_str(), &fd);
@@ -430,7 +452,7 @@ std::vector<Default> listDefaults(int who, int set = 0) {
     return out;
 }
 // How far a stage is from the game's own Max (0) to the body at Max (1).
-float partOf(int stage) { return std::min(1.f, std::max(0.f, float(stage - kVanillaMax) / float(kStages - 1 - kVanillaMax))); }
+float partOf(int stage) { return stage >= kStages ? 0.f : std::min(1.f, std::max(0.f, float(stage - kVanillaMax) / float(kStages - 1 - kVanillaMax))); }
 
 // The muscle stages: the game's four, then ours up to the muscles at Max. How far one of ours is towards them.
 // Lucia has one more, stage 11, once the story has opened the game's fifth level to her: the muscles at Max are its.
@@ -486,8 +508,8 @@ float skinVal(const Vals& v, const char* key) {
 }
 // Which kit a body shows. muscle: the game's level 0..4; ours: the added muscle stage 5..11, 0 none; stage: the fat stage.
 uint32_t wantedKit(int who, int muscle, int ours, int stage) {
-    const int fat = std::min(stage, int(kVanillaMax));  // all of our fat stages have the skin of the game's Max
     if (stage < 0) return 0;
+    const int fat = gameLevel(stage);  // all of our fat stages have the skin of the game's Max, those below Low of its Low
     if (ours <= 0) return muscle > 3 ? kRowKits[who][16] : kRowKits[who][muscle * 4 + fat];
     const Vals& v = g_muscle[who].v;
     if (fat == 0) return mapKit(who, float(ours) >= skinVal(v, "skin.steroids_from") ? M_STEROIDS : M_ENHANCED);
@@ -513,11 +535,15 @@ struct State {
     int muscle = 0;     // the game's muscle level: 0 Low .. 3 Max, as last read
     int health = 0;     // the most health she had before it was raised with stage 5; 0: not raised
     int mus = 0;        // muscle stages of ours on top of its Max: 1 is stage 5
+    int phase = 0;      // Lucia's buffed phase (phaseTick): 1 seen, 2 unlocked by the mod, 3 its last mission seen
     Vec ref[4];         // the game's own fat controls at each vanilla level, as seen
 };
 State g_st[2];
 bool g_enabled = true;
+bool g_unlock = true;  // Unlock Weight Gain After Making Gainz
 void storyForget();     // a load: what was seen of a story change is void
+void calForget();
+void phaseForget();
 void liveInvalidate(double delay);  // the live fitness records are looked for again after this many seconds
 bool g_preview = false;
 int g_previewStage = 0;
@@ -533,7 +559,7 @@ void saveState() {
     f << hint;
     for (int w = 0; w < 2; ++w) {
         const State& s = g_st[w];
-        f << whoKey(w) << ".vanilla=" << s.vanilla << "\n" << whoKey(w) << ".extra=" << s.extra << "\n" << whoKey(w) << ".muscle=" << s.muscle << "\n" << whoKey(w) << ".mus=" << s.mus << "\n" << whoKey(w) << ".health=" << s.health << "\n";
+        f << whoKey(w) << ".vanilla=" << s.vanilla << "\n" << whoKey(w) << ".extra=" << s.extra << "\n" << whoKey(w) << ".muscle=" << s.muscle << "\n" << whoKey(w) << ".mus=" << s.mus << "\n" << whoKey(w) << ".health=" << s.health << "\n" << whoKey(w) << ".phase=" << s.phase << "\n";
     }
     g_dirty = false;
 }
@@ -573,9 +599,10 @@ void loadState() {
         State& s = g_st[w];
         const std::string p = whoKey(w);
         if (kv.count(p + ".vanilla")) s.vanilla = std::max(-1, std::min(3, atoi(kv[p + ".vanilla"].c_str())));
-        if (kv.count(p + ".extra")) s.extra = std::max(-3, std::min(kStages - 1, atoi(kv[p + ".extra"].c_str())));
+        if (kv.count(p + ".extra")) s.extra = std::max(-kLows, std::min(kStages - 1, atoi(kv[p + ".extra"].c_str())));
         if (kv.count(p + ".muscle")) s.muscle = std::max(0, std::min(4, atoi(kv[p + ".muscle"].c_str())));
         if (kv.count(p + ".health")) s.health = std::max(0, std::min(100, atoi(kv[p + ".health"].c_str())));
+        if (kv.count(p + ".phase")) s.phase = std::max(0, std::min(3, atoi(kv[p + ".phase"].c_str())));
         if (kv.count(p + ".mus")) s.mus = std::max(0, std::min(topStage(w) - 4, atoi(kv[p + ".mus"].c_str())));
         for (int r = 0; r < 4; ++r)
             for (const RefRow& row : kRefs) s.ref[r][row.id] = row.at[w][r];
@@ -585,6 +612,7 @@ void loadState() {
 int stageOf(int w) {
     const State& s = g_st[w];
     if (s.vanilla < 0) return -1;
+    if (s.vanilla == 0 && s.extra < 0) return kStages - 1 + std::min(int(kLows), -s.extra);
     return std::max(0, std::min(kStages - 1, s.vanilla + s.extra));
 }
 
@@ -859,6 +887,10 @@ Vec fatTargets(int who, int stage, const Vec& own, float love, float share = 1) 
     const Vec* const max = levelBody(who, std::min(3, dressedMuscle(who)), kVanillaMax);
     for (auto& kv : max ? *max : s.ref[kVanillaMax])
         if (start.count(kv.first)) start[kv.first] = kv.second;
+    // Our muscle levels shown on a lower one of the game's (a preview, the editor): fat and shapes as at the game's Max, the muscles are taken there after this.
+    if (const Vec* const top = max && dressedMuscle(who) < 3 && shownOurs(who) > 0 ? levelBody(who, 3, kVanillaMax) : nullptr)
+        for (auto& kv : *top)
+            if (start.count(kv.first) && kindOf(kv.first) != K_MUSCLE) start[kv.first] = kv.second;
 
     // The body at Max: absolute values for fat and shape controls, deltas on the game's own for muscle.
     const ShapeFile& to = g_body[who].s;
@@ -889,8 +921,32 @@ const BaseRow kMuscleMax[] = {{0x083E8443u, 1.f}, {0x2267FEEBu, 0.6f}, {0x33C4E1
                               {0x97D111CFu, 0.5f}, {0x9E37DC2Eu, 0.7f}, {0xA981E727u, 0.7f}, {0xAB82DA7Bu, 0.4f}, {0xF8CA1901u, 0.25f}, {0xFC1AAED3u, 0.f}};
 const BaseRow kNotEnhanced[] = {{0x5A7029E5u, 0.f}, {0x48F90678u, 0.15f}};  // what Enhanced changes besides: leaner arms, smaller breasts
 float fatShare(int who, float m) { return 1.f - std::min(1.f, std::max(0.f, valOf(g_muscle[who].v, "mix.less_fat") * 0.01f * addedPart(who, m))); }
+// Below the game's Low: a share of the body at Min on top of out, the targets at Low. share: what the muscles leave of it (Replace Fat).
+Vec lowTargets(int who, int stage, const Vec& own, Vec out, float share = 1) {
+    const float t = lowPart(stage) * share;
+    if (t <= 0) return out;
+    auto at = [&](uint32_t id) { auto o = out.find(id); return o != out.end() ? o->second : own.at(id); };
+    auto put = [&](uint32_t id, float v) {
+        v = clampCtl(v);
+        if (std::fabs(v - own.at(id)) > 1e-4f) out[id] = v;
+        else out.erase(id);
+    };
+    for (const Control& c : kControls) {
+        const float x = valOf(g_lean[who].v, std::string("body.") + c.key) * 0.01f * t;
+        if (x == 0 || !own.count(c.more)) continue;
+        if (c.less && own.count(c.less)) {  // each way: first what there is of the other
+            const uint32_t to = x > 0 ? c.more : c.less, from = x > 0 ? c.less : c.more;
+            const float take = std::min(std::fabs(x), std::max(0.f, at(from)));
+            put(from, at(from) - take), put(to, at(to) + std::fabs(x) - take);
+        } else {
+            put(c.more, at(c.more) + x);
+        }
+    }
+    return out;
+}
 // The control values for a fat stage and m of the added muscles (0..1) over the game's own body. Empty: the game's body as it is.
 Vec shapeTargets(int who, int stage, const Vec& own, float love = 0, float m = 0) {
+    if (stage >= kStages) return lowTargets(who, stage, own, shapeTargets(who, 0, own, love, m), fatShare(who, m));
     Vec out = fatTargets(who, stage, own, love, fatShare(who, m));
     const ShapeFile& to = g_muscle[who].s;
     if (stage < 0 || m <= 0 || !to.ok) return out;
@@ -942,7 +998,9 @@ std::vector<WornItem> wornBy(uintptr_t ped);
 constexpr uint32_t kBodyKit = 0x1E047664u;  // the category of the body kits' items
 extern double g_now;
 // The kit a ped wears, looked at a few times a second; young: it changed a moment ago.
+const Kit* g_kitTest = nullptr;  // the offline tests' answer
 const Kit* wornKit(int who, uintptr_t ped, bool* young = nullptr, double* since = nullptr) {
+    if (g_kitTest) { if (young) *young = false; if (since) *since = -100; return g_kitTest; }
     struct Seen { uint32_t item = 0; double at = -10, since = -10; };
     static std::map<uintptr_t, Seen> seen;
     if (seen.size() > 64) seen.clear();
@@ -1001,7 +1059,7 @@ Vec targets(int who, int stage, const Vec& own, float love = 0, float m = 0, uin
     } else if (!bodyBase(who, worn, young, base) && !(m > 0 && dressedMuscle(who) > 3)) {
         return shapeTargets(who, stage, own, love, m);
     }
-    Vec shape = level > 3 ? Vec{} : shapeTargets(who, stage, base, love, m);
+    Vec shape = level > 3 ? lowTargets(who, stage, base, Vec{}) : shapeTargets(who, stage, base, love, m);
     if (level < 0 && m > 0 && dressedMuscle(who) > 3)  // Enhanced in the story: never less muscle than the game gives her there
         for (auto it = shape.begin(); it != shape.end();)
             if (kindOf(it->first) == K_MUSCLE && it->second < base[it->first]) it = shape.erase(it);
@@ -1038,10 +1096,10 @@ int shownOurs(int w) {
 }
 int shownLevel(int w) {
     if (!g_previewMuscle || previewOurs() || w != g_pedWho || w < 0 || !kitsRead(w) || (g_edit.on && g_edit.who == w && g_edit.set == MUSCLE)) return -1;
-    return g_previewMuscleAt > 3 && (w == JASON || shownStage(w) > 0) ? 3 : g_previewMuscleAt;  // (the game has no Enhanced with fat)
+    return g_previewMuscleAt > 3 && (w == JASON || gameLevel(shownStage(w)) > 0) ? 3 : g_previewMuscleAt;  // (the game has no Enhanced with fat)
 }
 int shownStage(int w) {
-    if (g_edit.on && w == g_edit.who && w == g_pedWho && g_edit.set == FAT) return kStages - 1;
+    if (g_edit.on && w == g_edit.who && w == g_pedWho && g_edit.set != MUSCLE) return g_edit.set == LEAN ? kLowest : kStages - 1;
     return g_preview && w == g_pedWho ? g_previewStage : stageOf(w);
 }
 
@@ -1062,14 +1120,14 @@ bool adopt(Hold& h, int who, const Vec& now) {
         const Vec want = targets(who, stageOf(who), own, 0, musclePart(who, realOurs(who)), h.ped);
         int off = 0;
         for (auto& kv : want) off += kv.first != kLoveHandles && std::fabs(now.at(kv.first) - kv.second) > 2e-3f;
-        if (want.size() >= 5 && off <= 2) {
+        if ((want.size() >= 5 && off <= 2) || (stageOf(who) >= kStages && !want.empty() && off == 0)) {
             for (auto& kv : want) h.written[kv.first] = now.at(kv.first);
             h.own = own;
             return true;
         }
     }
     const int stage = stageOf(who);
-    if (stage <= kVanillaMax || g_st[who].ref[g_st[who].vanilla].empty()) return false;
+    if (!overMax(stage) || g_st[who].ref[g_st[who].vanilla].empty()) return false;
     Vec own = now;
     const Vec* const level = levelBody(who, std::min(3, dressedMuscle(who)), g_st[who].vanilla);
     for (auto& kv : level ? *level : g_st[who].ref[g_st[who].vanilla])
@@ -1140,7 +1198,7 @@ std::vector<SaveEvent> g_events;
 // The ticks stop in the pause menu, so a save made there and the game quit from the same menu was never heard of: its slot
 // kept the stages of the save before it. So the hook itself adds the slot's rows to saves.ini (the last row of a slot
 // counts), from what the last tick left here. The next tick, if one comes, writes the whole file anyway. Under g_evLock.
-struct LastStages { bool ok = false; std::string file; int v[2][4] = {}; } g_last;
+struct LastStages { bool ok = false; std::string file; int v[2][5] = {}; } g_last;
 int g_hookSlot = -1;
 ULONGLONG g_hookSlotT = 0;
 void addSlotRows(int slot) {
@@ -1155,7 +1213,9 @@ void addSlotRows(int slot) {
     std::ofstream f(g_last.file, std::ios::app);
     for (int w = 0; w < 2; ++w) {
         const int* v = g_last.v[w];
-        f << slot << "." << whoKey(w) << "=" << v[0] << "," << v[1] << "," << v[2] << "," << v[3] << "\n";
+        f << slot << "." << whoKey(w) << "=" << v[0] << "," << v[1] << "," << v[2] << "," << v[3];
+        if (v[4]) f << "," << v[4];
+        f << "\n";
     }
     g_hookSlot = slot, g_hookSlotT = t;
 }
@@ -1238,8 +1298,8 @@ void unhookSaves() {
     if (!waitOut(g_inHook)) pinModule("a file call is still inside the save hook");
 }
 
-// Each slot's stages: saves.ini, "<slot>.<who>=<vanilla>,<extra>,<mus>,<the game's muscle level>".
-struct SlotStages { int vanilla, extra, mus, muscle = -1; };
+// Each slot's stages: saves.ini, "<slot>.<who>=<vanilla>,<extra>,<mus>,<the game's muscle level>", then State::phase if there is one.
+struct SlotStages { int vanilla, extra, mus, muscle = -1, phase = 0; };
 std::map<int, SlotStages> g_slot[2];
 int g_loadedSlot = -1;
 void loadSlots() {
@@ -1248,10 +1308,10 @@ void loadSlots() {
         int slot = -1;
         char who[16] = "";
         if (sscanf(e.first.c_str(), "%d.%15s", &slot, who) != 2 || slot < 0) continue;
-        int v = -1, x = 0, m = 0, g = -1;
-        if (sscanf(e.second.c_str(), "%d,%d,%d,%d", &v, &x, &m, &g) < 2) continue;
+        int v = -1, x = 0, m = 0, g = -1, ph = 0;
+        if (sscanf(e.second.c_str(), "%d,%d,%d,%d,%d", &v, &x, &m, &g, &ph) < 2) continue;
         const int w = strcmp(who, "jason") == 0 ? JASON : strcmp(who, "lucia") == 0 ? LUCIA : -1;
-        if (w >= 0) g_slot[w][slot] = {v, x, std::max(0, std::min(topStage(w) - 4, m)), g >= 0 && g <= 4 ? g : -1};
+        if (w >= 0) g_slot[w][slot] = {v, x, std::max(0, std::min(topStage(w) - 4, m)), g >= 0 && g <= 4 ? g : -1, std::max(0, std::min(3, ph))};
     }
 }
 void saveSlots() {
@@ -1263,7 +1323,7 @@ void saveSlots() {
     std::ofstream f(g_dir + "saves.ini", std::ios::trunc);
     f << "# Heavy Weight per save slot (SARC number): <slot>.<who>=<vanilla fat level>,<added fat stages>,<added muscle stages>,<vanilla muscle level>\n";
     for (int w = 0; w < 2; ++w)
-        for (auto& s : g_slot[w]) f << s.first << "." << whoKey(w) << "=" << s.second.vanilla << "," << s.second.extra << "," << s.second.mus << "," << s.second.muscle << "\n";
+        for (auto& s : g_slot[w]) f << s.first << "." << whoKey(w) << "=" << s.second.vanilla << "," << s.second.extra << "," << s.second.mus << "," << s.second.muscle << (s.second.phase ? "," + std::to_string(s.second.phase) : "") << "\n";
 }
 // A load is told apart from the load menu: the menu may read every slot's save at once, a load reads one slot's, and only
 // a load rebuilds the played ped afterwards. So one slot read alone becomes a candidate, applied when the played ped changes
@@ -1280,6 +1340,7 @@ void applyLoad(int slot) {
     g_loadedSlot = slot;
     for (int w = 0; w < 2; ++w) {
         auto it = g_slot[w].find(slot);
+        g_st[w].phase = it != g_slot[w].end() ? it->second.phase : 0;
         if (it != g_slot[w].end()) {
             if (it->second.vanilla >= 0) g_st[w].vanilla = it->second.vanilla;
             g_st[w].extra = it->second.extra, g_st[w].mus = it->second.mus;
@@ -1291,6 +1352,8 @@ void applyLoad(int slot) {
         if (muscle >= 0) g_st[w].muscle = muscle;
     }
     storyForget();
+    calForget();
+    phaseForget();
     g_dress[0] = g_dress[1] = Dress{};
     g_freshUntil = g_now + 12.0;
     g_dirty = true;
@@ -1300,7 +1363,7 @@ void applyLoad(int slot) {
          g_st[LUCIA].extra, g_st[LUCIA].mus, g_st[JASON].vanilla, g_st[JASON].extra, g_st[JASON].mus);
 }
 void keepStages(int slot) {
-    for (int w = 0; w < 2; ++w) g_slot[w][slot] = {g_st[w].vanilla, g_st[w].extra, g_st[w].mus, g_muscleKnown[w] ? g_st[w].muscle : -1};
+    for (int w = 0; w < 2; ++w) g_slot[w][slot] = {g_st[w].vanilla, g_st[w].extra, g_st[w].mus, g_muscleKnown[w] ? g_st[w].muscle : -1, g_st[w].phase};
     saveSlots();
 }
 // At the end of every tick: what a save made before the next one goes with (see addSlotRows). Not while a load may be under way.
@@ -1310,8 +1373,8 @@ void leaveStages() {
     g_last.ok = g_firstPedSeen && g_candidate < 0 && g_burst.empty();
     if (g_last.file.empty()) g_last.file = g_dir + "saves.ini";
     for (int w = 0; w < 2; ++w) {
-        const int v[4] = {g_st[w].vanilla, g_st[w].extra, g_st[w].mus, g_muscleKnown[w] ? g_st[w].muscle : -1};
-        std::copy(v, v + 4, g_last.v[w]);
+        const int v[5] = {g_st[w].vanilla, g_st[w].extra, g_st[w].mus, g_muscleKnown[w] ? g_st[w].muscle : -1, g_st[w].phase};
+        std::copy(v, v + 5, g_last.v[w]);
     }
     LeaveCriticalSection(&g_evLock);
 }
@@ -1502,7 +1565,7 @@ size_t scanPairs(const uint32_t* p, size_t n, uintptr_t* out, size_t cap) {
     }
     return k;
 }
-// ---- the live fitness record: the game's own level, held at High ------------------------------------------------
+// ---- the live fitness record: the game's own level, held at Max -------------------------------------------------
 // S: the record (S+0 character hash, +4 body-type id, +8 fat level, +12 pending -1/0/+1, +20 muscle level), the
 // fields of a script object whose 8-byte header is at S-8; the character object's field 72 points at S-8. Found by a
 // background search after the start and after every load; checked every second.
@@ -1510,7 +1573,6 @@ constexpr int kHigh = 2;
 constexpr uint32_t kFatLevelStat = 0x9C0E774Cu;  // the fitness script's fat level report (0..3)
 struct LiveRec { volatile uintptr_t S = 0; uint64_t header = 0; uintptr_t object = 0; };
 LiveRec g_rec[2];
-bool g_convert[2] = {false, false};   // a Max -> High step staged by the mod (saves from before 0.5)
 double g_findAt = 4.0;                // when to look next (g_now)
 volatile LONG g_findBusy = 0, g_findDone = 0, g_findStop = 0;
 HANDLE g_findThread = nullptr;
@@ -1616,6 +1678,110 @@ int skinPending(uintptr_t S, bool add) {
     if (n >= room) return -1;
     return recPut(data + 40 + n * 8, 0) && recPut(data + 44 + n * 8, 6) && recPut(list + 16, n + 1) ? 1 : -1;
 }
+// ---- calories at the game's Max ----
+// The table's fat levels: +1C how many (4), +20 the rows, 24 bytes each: +8 the calories for a gain (76), +12 for a loss (-5),
+// +20 1: can't lose (Low), 2: can't gain (Max). The script asks the row for its notices, the app and the night. The calories are
+// the record's +16 (-50..125, food and workouts).
+constexpr int kDayTimer = 2;      // in the character's list from the first food or workout of a day on; the night takes it out
+uintptr_t g_calAt[2] = {};        // the character's entry in the table
+uintptr_t calRowAt(int who, uintptr_t a) {  // the rows, if that is the entry
+    uint32_t ch = 0, n = 0, m = 0;
+    uintptr_t rows = 0;
+    if (!a || !rd(a, ch) || ch != charHashOf(who) || !rd(a + 0x1C, n) || n != 4 || !rd(a + 0x4C, m) || m != (who == LUCIA ? 17u : 16u) || !rd(a + 0x20, rows) || !rows) return 0;
+    for (uint32_t i = 0; i < 4; ++i) {
+        uint32_t r[6] = {};
+        if (!rd(rows + i * 24, r) || int32_t(r[2]) <= 0 || int32_t(r[2]) > 125 || int32_t(r[3]) >= 0) return 0;
+        if (r[5] != 0 && r[5] != (i == 0 ? 1u : i == 3 ? 2u : 0u)) return 0;
+    }
+    return rows;
+}
+uintptr_t calRows(int who) {
+    if (const uintptr_t r = calRowAt(who, g_calAt[who])) return r;
+    uintptr_t set = 0, at = 0;
+    g_calAt[who] = 0;
+    if (!rd(g_base + kFitnessTable, set) || !set || !rd(set + 0x30, at) || !at) return 0;
+    for (uintptr_t a = at; a < at + 0x4000; a += 4) {
+        uint32_t ch = 0;
+        if (!rd(a, ch)) return 0;
+        if (ch != charHashOf(who)) continue;
+        if (const uintptr_t r = calRowAt(who, a)) { g_calAt[who] = a; return r; }
+    }
+    return 0;
+}
+bool calOpen(int who, int end, bool open) {  // end 0: Low, 1: Max. True: the row is as asked for
+    uint32_t v = 0;
+    const uintptr_t rows = calRows(who), row = rows + (end ? 3 * 24 : 0);
+    const uint32_t to = open ? 0 : end ? 2 : 1;
+    return rows && rd(row + 20, v) && (v == to || recPut(row + 20, to));
+}
+bool g_calTouched[2][2] = {};
+void calClose() {  // the game's own flags back
+    for (int w = 0; w < 2; ++w)
+        for (int end = 0; end < 2; ++end)
+            if (g_calTouched[w][end]) calOpen(w, end, false), g_calTouched[w][end] = false;
+}
+struct CalSeen { uintptr_t S = 0; float food = 0; int fat = 0, muscle = 0, id = 0; bool day = false, lock = false; } g_cal[2];
+void calForget() { g_cal[0] = g_cal[1] = CalSeen{}; }
+bool dayTimer(uintptr_t S) {
+    uintptr_t list = 0, data = 0;
+    uint32_t n = 0, kind = 0;
+    if (!rd(S + 104, list) || !rd(list + 8, data) || !rd(list + 16, n) || n > 64) return true;
+    for (uint32_t i = 0; i < n; ++i)
+        if (!rd(data + 44 + i * 8, kind) || kind == uint32_t(kDayTimer)) return true;
+    return false;
+}
+// The night's step the game has none for: its message (shown as the wardrobe or a sleep dresses the character anew: the object's
+// field 104, the way it went) and that dressing.
+void calStep(int w, int by, float food) {
+    State& st = g_st[w];
+    st.extra += by, g_dirty = true;
+    uint32_t hash = 0, way = 1;
+    const uintptr_t at = g_rec[w].object;
+    const bool told = at && rd(at, hash) && hash == charHashOf(w) && rd(at + 100, way) && way + 1 <= 2 && recPut(at + 100, uint32_t(by)) && skinPending(g_rec[w].S, true) == 1;
+    logf("%s: the day ended at the game's %s with a %s (%.1f): extra %d, stage %s%s", whoName(w), kVanillaName[std::max(0, st.vanilla)], by > 0 ? "surplus" : "deficit", food, st.extra,
+         kStageName[std::max(0, stageOf(w))], told ? "" : " (the game's message couldn't be asked for)");
+}
+void calTick() {
+    static double at = 0;
+    static int told[2][2] = {{-1, -1}, {-1, -1}};
+    if (!g_enabled) { calClose(), calForget(); return; }
+    const bool look = g_now >= at;
+    if (look) at = g_now + 1.0;
+    for (int w = 0; w < 2; ++w) {
+        uint32_t r[6], f[8];
+        CalSeen& c = g_cal[w];
+        const bool ok = recOk(w, r) && recRead(g_rec[w].S, f, 8, nullptr);
+        for (int end = 0; look && end < 2; ++end) {  // at the last stage of an end nothing further, as the game has it at its own
+            const bool open = ok && g_st[w].vanilla >= 0 && stageOf(w) != (end ? kStages - 1 : kLowest);
+            if (!open && !g_calTouched[w][end]) continue;
+            const bool done = calOpen(w, end, open);
+            if (told[w][end] != int(done)) logf("%s: calories at the game's %s: %s", whoName(w), end ? "Max" : "Low", done ? end ? "a surplus counts" : "a deficit counts" : "its table isn't as known: no stages beyond it by themselves");
+            told[w][end] = done, g_calTouched[w][end] = open && done;
+        }
+        if (!ok) { c = CalSeen{}; continue; }
+        if (g_candidate >= 0 || !g_burst.empty()) continue;  // a load? decided first
+        float food = 0;
+        uint32_t lock = 0;
+        memcpy(&food, &f[4], 4);
+        if (g_rec[w].object) rd(g_rec[w].object + 76, lock);
+        const CalSeen now{g_rec[w].S, food, int(f[2]), int(f[5]), int(f[1]), dayTimer(g_rec[w].S), int32_t(lock) > 0};
+        // (a workout can end on 0 too: only the day's end takes the timer out; a muscle level can be lost with it)
+        if (c.S == now.S && c.fat == now.fat && (now.fat == 0 || now.fat == kVanillaMax) && food == 0 && c.day && !now.day && !c.lock && f[3] == 0 && (now.muscle == c.muscle || now.muscle == c.muscle - 1)) {
+            uint32_t r3[6] = {};
+            const uintptr_t rows = calRowAt(w, g_calAt[w]);
+            const int stage = stageOf(w);
+            if (!rows || !rd(rows + size_t(now.fat) * 24, r3)) {
+            } else if (now.fat == kVanillaMax) {
+                if (c.food >= float(int(r3[2])) && stage < kStages - 1) calStep(w, 1, c.food);
+            } else if (c.food < float(int(r3[3]))) {
+                if (g_st[w].extra > 0 || stage != kLowest) calStep(w, -1, c.food);
+            } else if (c.id == 16 && g_st[w].extra < 0 && c.food >= float(int(r3[2]) + 20)) {  // Enhanced: the game has no gain there
+                calStep(w, 1, c.food);
+            }
+        }
+        c = now;
+    }
+}
 double g_skinAt = 0;
 bool missionHolds(int w);
 bool g_pendOurs[2] = {};  // the waiting change was asked for here: it needn't wait for the wardrobe
@@ -1696,28 +1862,33 @@ double g_storyAt[2] = {-1e9, -1e9};
 // The montage's scenes, counted as the story weight loss counts them (0 at its start: the fat drop, or the first muscle step in a
 // scene), with or without fat stages. The game's own steps (from Low): Medium at 0, High about 4, Max 8, Enhanced 16. Ours come
 // the same way while the game has her at Max: one level more at 4, two at 8, the third with Enhanced.
-struct Mont { bool on = false; int scenes = 0, musBefore = -1; double at = 0, done = -1e9; } g_mont;
+struct Mont { bool on = false; int scenes = 0, musBefore = -1; double at = 0, done = -1e9; bool guess = false, known = false; } g_mont;
 constexpr int kMontStep1 = 4, kMontStep2 = 8;
 // ---- the game's own levels set by hand (Tools) ----
 // The record takes the levels, and a timer of kind 6 has her dressed for them as after a change of the game's own.
-void setGameLevels(int w, int muscle, int fat) {  // -1: as it is
+bool setGameLevels(int w, int muscle, int fat, bool quiet = false) {  // -1: as it is; quiet: the caller says what was done
     uint32_t f[6];
-    if (w < 0 || !recOk(w, f)) return notifyf("The Game Record isn't found yet");
-    if (f[3] != 0) return notifyf("The game is changing the level itself: try again after a sleep");
+    if (w < 0 || !recOk(w, f)) return notifyf("The Game Record isn't found yet"), false;
+    if (f[3] != 0) return notifyf("The game is changing the level itself: try again after a sleep"), false;
+    const bool byHand = fat >= 0 && fat < kVanillaMax;
     if (muscle < 0) muscle = std::min(int(f[5]), fat > 0 ? 3 : 4);
     if (fat < 0) fat = muscle > 3 ? 0 : int(f[2]);
     const uintptr_t S = g_rec[w].S;
     const uint32_t id = muscle > 3 ? 16u : uint32_t(muscle * 4 + fat);
-    if (skinPending(S, true) != 1) return notifyf("Can't be set: the game's list isn't as known");
+    if (skinPending(S, true) != 1) return notifyf("Can't be set: the game's list isn't as known"), false;
     const bool ok = recPut(S + 4, id) && recPut(S + 8, uint32_t(fat)) && recPut(S + 20, uint32_t(muscle)) && (muscle == int(f[5]) || recPut(S + 24, 0));
     storyForget();  // not the story's doing
     muscleForget();
+    calForget();
+    phaseForget();
+    if ((byHand && g_st[w].extra != 0) || (fat > 0 && g_st[w].extra < 0)) g_st[w].extra = 0, g_dirty = true;  // the added ones go on from Max
     g_musPutAt[w] = g_now, g_musLeaveUntil[w] = 0;  // a lock moving it back is no gain; tried again
     if (muscle != 3) g_st[w].mus = 0, g_dirty = true;
     g_pendOurs[w] = true;
     g_skinAt = 0;
     logf("%s: the game's levels set by hand: muscle %d -> %d, fat %d -> %d, body id %u -> %u%s", whoName(w), int(f[5]), muscle, int(f[2]), fat, f[1], id, ok ? "" : " (failed)");
-    notifyf("%s: Muscle Level %d, Fat %s. The body follows in a moment", whoName(w), muscle + 1, kVanillaName[fat]);
+    if (!quiet) notifyf("%s: Muscle Level %d, Fat %s. The body follows in a moment", whoName(w), muscle + 1, kVanillaName[fat]);
+    return ok;
 }
 uintptr_t scriptAt(uint32_t name);
 extern bool g_cutscene;
@@ -1748,11 +1919,11 @@ bool missionHolds(int w) {
     return w == LUCIA && scriptAt(kGymMission) != 0;
 }
 // How far her stages go: Jason 10; Lucia 10, 11 once she has had the game's fifth level (the story gives it before it opens it to the workouts).
-int topOpen(int w, int muscle) { return w == LUCIA && (muscle > 3 || fifthOpen()) ? topStage(LUCIA) : kMuscleStages - 1; }
+int topOpen(int w, int muscle) { return w == LUCIA && (muscle > 3 || fifthOpen() || g_st[w].phase) ? topStage(LUCIA) : kMuscleStages - 1; }
 // Lucia's fifth level is the story's until the story opens it to the workouts (that comes after the buffed phase): right after the montage
 // neither the lock nor the mission's script need be there yet (seen 2026-12-21: 5 minutes after it, with Jason played).
 bool storyHolds(int w) { return missionHolds(w) || (w == LUCIA && g_cutscene); }
-bool storyEnhanced(int w) { return storyHolds(w) || (w == LUCIA && !fifthOpen()); }  // her fifth level: the story's?
+bool storyEnhanced(int w) { return storyHolds(w) || (w == LUCIA && !fifthOpen() && !(g_unlock && g_st[w].phase)); }  // her fifth level: the story's?
 int muscleLevel(int w) {  // 1 to 11: the game's own five, ours on top of its fourth
     const State& s = g_st[w];
     const int own = std::max(0, std::min(4, s.muscle)) + 1;
@@ -1802,7 +1973,8 @@ void muscleTick(int w) {
         if (!noBody) return;
     }
     if (w == LUCIA && same && g_mont.on && muscle == 3 && id == 12 + fat && g_montFrom[w] > 0) {  // the montage at the game's Max
-        const int want = std::min(topStage(w), g_montFrom[w] + (g_mont.scenes >= kMontStep1) + (g_mont.scenes >= kMontStep2));
+        const int end = std::min(topStage(w), g_montFrom[w] + 3);  // the last one always with Enhanced
+        const int want = std::max(g_montFrom[w], g_mont.scenes >= kMontStep2 ? end - 1 : g_mont.scenes >= kMontStep1 ? end - 2 : 0);
         if (want - 4 > st.mus) {
             const int from = st.mus;
             st.mus = want - 4, g_dirty = true, g_skinAt = 0;
@@ -1884,6 +2056,114 @@ void muscleTick(int w) {
         tell("back to before the mission", from);
     } else if (muscle > 3 && storyEnhanced(w)) {
         m.before = st.mus;
+    }
+}
+// ---- Lucia's buffed phase (after Making Gainz) ----
+// The story keeps her at Enhanced, and bit 1 of her object's field 80 stops every change of weight and loss of muscles; the food still
+// counts. As it is she stays at Low 4 there: stages below Low end with it. With "Unlock Weight Gain After Making Gainz" the mod takes the
+// bit out and tells Enhanced as a stage of ours at the game's Max, where fat can come and go. Switched off, both are put back.
+// The phase ends in a mission: the script sets body id 12 outright (nothing happens at 12; with fat she would drop to Low: undone) and
+// takes the bit out. The fifth level is opened to the workouts after it. State::phase goes with the save.
+constexpr uint32_t kPhaseEnd = 0x974213CC;  // that mission's script
+constexpr double kPhaseCalm = 5.0;          // so long without a scene, a load or another record
+int g_endTest = -1;                         // the offline tests' answer
+bool inPhaseEnd() { return g_endTest >= 0 ? g_endTest != 0 : scriptAt(kPhaseEnd) != 0; }
+struct PhaseSeen { uintptr_t S = 0; int fat = 0, extra = 0; double calm = 0; } g_phase;
+double g_phaseAt = 0;
+// The game doesn't dress her anew while the lock is on (method 20 asks for it). So when she is back at Enhanced and still wears another level's
+// body kit, the lock waits, or is taken out for the moment, until she has the story's (which of its two is the player's choice in the montage).
+double g_lentAt = -1;     // since when the lock is out for that
+bool g_lentVain = false;  // it didn't help: not again
+constexpr double kLentMost = 120.0;
+int g_wornTest = -1;      // the offline tests' answer
+int phaseKit() {  // the look she wears: 1 Enhanced, 0 another, -1 not known (Jason is played)
+    if (g_wornTest >= 0) return g_wornTest;
+    const Kit* const k = g_pedWho == LUCIA && g_main.ped ? wornKit(LUCIA, g_main.ped) : nullptr;
+    return !k ? -1 : k->map == M_ENHANCED || k->map == M_STEROIDS;
+}
+void phaseForget() { g_phase = PhaseSeen{}, g_lentAt = -1, g_lentVain = false; }
+bool phasePut(int level, uint32_t steps) {  // Enhanced or the game's Max, at fat Low
+    const uintptr_t S = g_rec[LUCIA].S;
+    State& st = g_st[LUCIA];
+    const bool ok = recPut(S + 4, level > 3 ? 16u : 12u) && recPut(S + 8, 0) && recPut(S + 20, uint32_t(level)) && recPut(S + 28, std::min(2u, steps));
+    storyForget(), muscleForget(), calForget();
+    st.muscle = level, st.vanilla = 0, g_dirty = true;
+    g_musPutAt[LUCIA] = g_now, g_healthUndo[LUCIA] = g_now + 1.5;
+    g_pendOurs[LUCIA] = skinPending(S, true) == 1, g_skinAt = 0;
+    return ok;
+}
+void phaseTick() {
+    uint32_t f[8] = {};
+    if (!g_enabled || g_candidate >= 0 || !g_burst.empty() || !recOk(LUCIA, f) || !recRead(g_rec[LUCIA].S, f, 8, nullptr)) { phaseForget(); return; }
+    if (f[3] != 0) return;
+    const uintptr_t S = g_rec[LUCIA].S, ob = g_rec[LUCIA].object;
+    State& st = g_st[LUCIA];
+    const bool same = g_phase.S == S;
+    if (same && st.phase >= 2 && g_phase.fat > 0 && f[2] == 0 && f[1] == 12 && f[5] == 3 && inPhaseEnd()) {  // the phase's end: her weight stays
+        const uint32_t fat = uint32_t(g_phase.fat);
+        if (recPut(S + 8, fat) && recPut(S + 4, 12 + fat)) f[2] = fat, f[1] = 12 + fat;
+        st.vanilla = int(fat), st.extra = g_phase.extra, g_dirty = true;
+        g_pendOurs[LUCIA] = skinPending(S, true) == 1, g_skinAt = 0;
+        storyForget();  // not the montage
+        logf("Lucia: the story set her to fat Low at the end of the buffed phase: back to %s", kStageName[std::max(0, stageOf(LUCIA))]);
+    }
+    g_phase = {S, int(f[2]), st.extra, same ? g_phase.calm : g_now};
+    if (g_now < g_phaseAt && g_phaseAt - g_now <= 1.0) return;
+    g_phaseAt = g_now + 0.5;
+    const bool scene = g_cutscene || inGym();
+    if (scene) g_phase.calm = g_now;
+    if (g_lentAt < 0 && g_now - g_phase.calm < kPhaseCalm) return;
+    uint32_t hash = 0;
+    int32_t lock = 0;
+    if (!ob || !rd(ob, hash) || hash != kLuciaHash || !rd(ob + 76, lock)) return;
+    auto become = [&](int phase) {
+        if (st.phase == phase) return;
+        logf("Lucia: buffed phase: %d -> %d", st.phase, phase);
+        st.phase = phase, g_dirty = true;
+    };
+    if (g_lentAt >= 0) {
+        const int kit = phaseKit();
+        const bool late = g_now - g_lentAt > kLentMost;
+        if (!scene && !late && kit != 1 && !g_unlock && f[1] == 16) return;
+        if (!g_unlock && f[1] == 16) recPut(ob + 76, uint32_t(lock | 1));
+        logf("Lucia: buffed phase: %s, the story's lock back", kit == 1 ? "she wears the story's body" : scene ? "a scene" : late ? "not dressed anew" : "changed meanwhile");
+        g_lentAt = -1, g_lentVain = late && kit == 0;
+        return;
+    }
+    if (fifthOpen()) return become(st.phase && inPhaseEnd() ? 3 : 0);  // (that mission sets her to Low again after it)
+    const bool locked = lock > 0 && lock < 100 && (lock & 1), enhanced = f[1] == 16 && f[5] > 3, end = inPhaseEnd();
+    if (enhanced && locked && !end && (st.phase == 0 || st.phase == 3)) become(1);
+    if (!st.phase) return;
+    if (end) become(3);
+    if (g_unlock) {
+        if (locked && recPut(ob + 76, uint32_t(lock & ~1))) logf("Lucia: the story's weight lock taken out (%d -> %d)", lock, lock & ~1);
+        if (enhanced && !end && g_now >= g_musLeaveUntil[LUCIA]) {
+            st.mus = std::max(1, st.mus);
+            const bool ok = phasePut(3, f[7]);
+            logf("Lucia: buffed phase unlocked: Enhanced told as level %d at the game's Max%s", st.mus + 4, ok ? "" : " (failed)");
+            notifyf("Lucia can gain and lose weight now");
+        }
+        if (st.phase == 1) become(2);
+    } else if (st.phase == 2) {
+        if (st.mus == 1) st.mus = 0;
+        st.extra = 0;
+        const bool ok = phasePut(4, f[7]);  // the lock follows once she is dressed for it
+        logf("Lucia: buffed phase locked again: Enhanced, fat Low%s", ok ? "" : " (failed)");
+        notifyf("Lucia is back to the story's body: Fat Low 4");
+        become(1);
+        phaseForget();
+        g_lentAt = g_now;
+    } else if (enhanced && !end && phaseKit() == 0 && !g_lentVain) {
+        logf("Lucia: buffed phase: Enhanced in another level's skin: dressed anew");
+        if (locked) recPut(ob + 76, uint32_t(lock & ~1));
+        g_pendOurs[LUCIA] = skinPending(S, true) == 1, g_skinAt = 0;
+        g_lentAt = g_now;
+    } else if (enhanced && !end && !locked) {  // left out by a save made in between
+        recPut(ob + 76, uint32_t(lock | 1));
+    }
+    if (!g_unlock && st.phase == 1 && enhanced && st.extra < 0) {
+        logf("Lucia: the story keeps her at Low 4 in the buffed phase (was %s)", kStageName[std::max(0, stageOf(LUCIA))]);
+        st.extra = 0, g_dirty = true;
     }
 }
 // The game's strength number: 100 for Jason at his Max and for Lucia only at Enhanced (90 at Max). Hers is 100 from stage 5 on.
@@ -2132,7 +2412,6 @@ __declspec(noinline) void findLaunch() {
 }
 void liveInvalidate(double delay) {
     g_rec[0].S = g_rec[1].S = 0;
-    g_convert[0] = g_convert[1] = false;
     g_findFails = 0;
     g_findAt = g_now + delay;
     g_fullAt = g_findAt + 10.0;  // the heap alone for a while: the script may not have made its objects yet
@@ -2158,7 +2437,7 @@ void liveStopFind() {
 
 // The nightly report (the script's thread, inside its update): value = the level the script just set (S+8 after
 // S+8 += S+12). Returns the level to report; the script reads S+8 again for the body, so a level put back holds.
-struct HoldEv { int who, delta, from, to; bool conv; };
+struct HoldEv { int who, delta, from, to; };
 HoldEv g_holdRing[16];
 volatile LONG g_holdHead = 0;
 LONG g_holdTail = 0;
@@ -2171,24 +2450,19 @@ int32_t holdReport(uint32_t ch, int32_t value) {
     const int pend = int32_t(f[3]);
     if (pend != 1 && pend != -1) return value;  // not the nightly step (a load, a menu): as it is
     const int prev = value - pend, extra = g_st[w].extra;
-    HoldEv e{w, 0, prev, value, false};
+    HoldEv e{w, 0, prev, value};
     bool hold = false;
-    if (pend == 1 && prev == kHigh) {
-        hold = true;  // High -> Max: one stage up instead, the game stays at High
-        e.delta = kHigh + extra < kStages - 1 ? 1 : 0;
-    } else if (pend == -1 && prev == kVanillaMax) {
-        e.conv = g_convert[w];  // Max -> High: through (a step the mod staged keeps the stage)
-        g_convert[w] = false;
-    } else if (pend == -1 && extra > 0) {
+    if (pend == -1 && extra > 0) {
         hold = true;  // a loss takes an added stage first
         e.delta = -1;
     }
+    if (pend == 1 && prev == 0 && extra < 0) hold = true, e.delta = 1;  // below Low: a gain gives one of those back first
     if (hold) {
         if (!recPut(g_rec[w].S + 8, uint32_t(prev))) return value;
         e.to = prev;
         value = prev;
     }
-    if (hold || e.conv) {
+    if (hold) {
         const LONG at = InterlockedIncrement(&g_holdHead) - 1;
         if (at - g_holdTail < 16) g_holdRing[uint32_t(at) % 16] = e;
     }
@@ -2199,18 +2473,26 @@ int32_t holdReport(uint32_t ch, int32_t value) {
 // The mission sets her body type by day: fat to Low in the montage's first scene (from Max by way of Medium), the muscle
 // level by level to Max, Enhanced (id 16, Low fat only) in its last. Recorded twice, steroids taken and declined
 // (research/steroids): 16 scenes follow the first, each in other clothes, put on at the very cut; the waits between are the
-// player's exercises. So the clothes are the clock: her stage is kept as the game takes her fat, then goes down evenly with
-// every outfit, whatever stage and muscle she began with, and is Low with Enhanced.
+// player's exercises. So the clothes are the clock: her stage is kept as the game takes her fat, then goes down in four
+// equal parts (kTurns), whatever stage and muscle she began with, and is Low with Enhanced.
+// Below Low the same way up: the stages below end evenly, Low 4 with Enhanced. The game has no fat to take then, and with muscles at Medium
+// or more nothing in her record tells the first scene. It is the first with other clothes at the very start of a cutscene (those of the mission's
+// opening come well into theirs): taken from that (guess), and undone if no montage follows.
 // Nights don't come here: with stages added, holdReport() keeps the level.
 struct Seen { uintptr_t S = 0; int level = 0, muscle = 0, id = 0; double changed = 0; };
-struct Story { bool on = false; int level = 0, muscle = 0, extra = 0, total = 0, scenes = 0, now = 0; double at = 0, done = -1e9; };
+struct Story { bool on = false; int level = 0, muscle = 0, extra = 0, total = 0, scenes = 0, now = 0; double at = 0, done = -1e9; bool guess = false; };
 Seen g_seen;
 Story g_story;
 bool g_cutscene = false;      // one is playing
+double g_cutAt = -1e9;        // since when
 double g_outfitAt = -1e9;     // when her clothes last changed
 Seen g_rise;                  // what she was before a muscle step in a cutscene, at .changed: with other clothes within a second, the montage
 constexpr int kScenes = 16, kEnhancedId = 16;
-constexpr double kSceneGap = 0.5, kStoryIdle = 1800.0, kStoryUndo = 900.0;
+// Her fat changes at four of the scenes, chosen from a video of it: by where the game's muscle steps show (it takes them just after scene 0,
+// between 3 and 4, at 8 and 16). Our muscle levels come at the last three (muscleTick).
+// With fewer levels than that to go, the later ones are used: the last change is always at the end.
+constexpr int kTurns[4] = {1, 4, 8, kScenes};
+constexpr double kSceneGap = 0.5, kGuessIdle = 600.0, kStoryIdle = 1800.0, kStoryUndo = 900.0;
 void storyForget() { g_seen = g_rise = Seen{}, g_story = Story{}, g_mont = Mont{}; }
 void montBegin(const char* why) {
     State& st = g_st[LUCIA];
@@ -2227,26 +2509,70 @@ void montEnd() { if (g_mont.on) g_mont.on = false, g_mont.done = g_now; }
 // The stage after the scenes so far, told on top of the game's own level.
 void storySet(State& st, int level, const char* why) {
     Story& t = g_story;
-    const int stage = int(std::lround(double(t.total) * (kScenes - t.scenes) / kScenes)), extra = std::max(0, stage - level);
+    const int left = int(std::count_if(kTurns, kTurns + 4, [&](int k) { return t.scenes < k; }));
+    const int stage = (t.total * left + (t.total < 0 ? -3 : 3)) / 4, extra = t.total < 0 ? stage : std::max(0, stage - level);
     if (extra != st.extra) g_dirty = true;
-    logf("Lucia: story weight loss, scene %d of %d (%s): %s", t.scenes, kScenes, why, kStageName[std::min(kStages - 1, level + extra)]);
     st.extra = t.now = extra, st.vanilla = level, t.at = g_now;
+    logf("Lucia: story weight %s, scene %d of %d (%s): %s", t.total < 0 ? "gain" : "loss", t.scenes, kScenes, why, kStageName[std::max(0, stageOf(LUCIA))]);
     if (t.scenes >= kScenes) t.on = false, t.done = g_now;
 }
 void storyBegin(State& st, const Seen& was, int level) {
-    g_story = Story{true, was.level, was.muscle, st.extra, std::min(kStages - 1, was.level + st.extra), 0, st.extra, g_now, -1e9};
+    g_story = Story{true, was.level, was.muscle, st.extra, st.extra < 0 ? st.extra : std::min(kStages - 1, was.level + st.extra), 0, st.extra, g_now, -1e9};
     g_rise = Seen{};
     storySet(st, level, "the montage begins");
 }
+#include "montage_outfits.inc"
+constexpr int kNoScene = -9;
+// The scene of the montage an outfit belongs to: 0 to 16, below 0 the mission's opening. One not among them: kNoScene.
+int montScene(uint64_t sum) {
+    for (int i = 0; sum && i < int(std::size(kMontOutfits)); ++i) if (kMontOutfits[i] == sum) return i - 2;
+    return kNoScene;
+}
+// By her outfits the scene is known for sure, whatever she began with; true: that settles it. The mission's opening, or the first scene once more:
+// begun again. Only when an outfit isn't as recorded, the record's steps and the count of outfits go on (storyOutfit).
+bool storyScene(int scene) {
+    if (!g_enabled || g_candidate >= 0 || !g_seen.S || !inGym()) return false;
+    if (scene == kNoScene) return g_mont.on && g_mont.known;  // something between two scenes
+    State& st = g_st[LUCIA];
+    Story& t = g_story;
+    if (scene <= 0 && g_mont.on && (scene < 0 || g_mont.scenes > 0)) {
+        logf("Lucia: the montage begun again, by her outfit");
+        if (st.mus != g_mont.musBefore) st.mus = g_mont.musBefore, g_dirty = true, g_skinAt = 0;
+        if (scene < 0) montEnd();
+    }
+    if (scene < 0) {
+        if (t.on && st.extra == t.now && st.extra != t.extra) st.extra = t.extra, g_dirty = true;
+        t = Story{}, g_rise = Seen{};
+        return true;
+    }
+    if (!g_mont.on && scene == 0 && g_seen.muscle < 4) montBegin("its first outfit");
+    if (g_mont.on) g_mont.scenes = scene, g_mont.at = g_now, g_mont.known = true, g_mont.guess = false;
+    if (t.on && st.extra != t.now) t = Story{};  // changed by hand meanwhile: left alone
+    else if (t.on) t.scenes = scene, t.guess = false, storySet(st, g_seen.level, "its outfit");
+    else if (scene == 0 && g_seen.muscle < 4) {
+        const Seen from = g_rise.S && g_now - g_rise.changed < 1.0 ? g_rise : g_seen;
+        if (from.level != 0 || st.extra != 0) storyBegin(st, from, g_seen.level);
+    }
+    return true;
+}
 // She wears something else than before (her body's own kit left out).
-void storyOutfit() {
+void storyOutfit(int scene = kNoScene) {
     const bool next = g_now - g_outfitAt > kSceneGap;
     g_outfitAt = g_now;
+    if (storyScene(scene)) return;
+    const bool first = g_cutscene && g_now - g_cutAt < 1.0 && g_enabled && g_candidate < 0 && g_seen.S && g_seen.level == 0 && g_seen.muscle > 0 && g_seen.muscle < 4 &&
+                       (!g_mont.on || !g_story.on) && inGym();
     if (!g_mont.on && g_rise.S && g_now - g_rise.changed < 1.0 && g_enabled && inGym()) montBegin("a muscle step and other clothes");
+    else if (!g_mont.on && first) montBegin("other clothes at a scene's start"), g_mont.guess = true;
     else if (g_mont.on && next && g_now - g_mont.at > kSceneGap) ++g_mont.scenes, g_mont.at = g_now;
     Story& t = g_story;
-    if (!t.on && g_rise.S && g_now - g_rise.changed < 1.0 && g_enabled && g_st[LUCIA].extra > 0) {
+    if (!t.on && g_rise.S && g_now - g_rise.changed < 1.0 && g_enabled && (g_st[LUCIA].extra != 0 || g_rise.level > g_seen.level) && inGym()) {
         storyBegin(g_st[LUCIA], g_rise, g_seen.level);
+        return;
+    }
+    if (!t.on && first && g_mont.scenes == 0 && g_st[LUCIA].extra != 0) {
+        storyBegin(g_st[LUCIA], g_seen, 0);
+        g_story.guess = true;
         return;
     }
     if (!t.on || !next || g_now - t.at <= kSceneGap || !g_enabled) return;
@@ -2269,19 +2595,28 @@ void storyTick(const uint32_t* f) {
         return;
     }
     Story& t = g_story;
-    if (g_mont.on && g_now - g_mont.at > kStoryIdle) montEnd();
+    if (g_mont.on && g_now - g_mont.at > (g_mont.guess ? kGuessIdle : kStoryIdle)) {
+        if (g_mont.guess && st.mus != g_mont.musBefore) st.mus = g_mont.musBefore, g_dirty = true, g_skinAt = 0;  // it wasn't the montage
+        montEnd();
+    }
     if (!changed) {
-        if (t.on && g_now - t.at > kStoryIdle) t = Story{};
+        if (t.on && g_now - t.at > (t.guess ? kGuessIdle : kStoryIdle)) {
+            if (t.guess && st.extra == t.now && st.extra != t.extra) {  // it wasn't the montage
+                logf("Lucia: no montage followed: stages below Low %d -> %d", -st.extra, -t.extra);
+                st.extra = t.extra, g_dirty = true;
+            }
+            t = Story{};
+        }
         return;
     }
     if (id == kEnhancedId && was.id != kEnhancedId) montEnd();
-    else if (g_mont.on && level > was.level) {  // the fat back: the mission begun again
+    else if (g_mont.on && (level > was.level || muscle < was.muscle)) {  // the fat or the muscles back: the mission begun again
         g_mont.on = false, g_mont.done = g_now;
         if (st.mus != g_mont.musBefore) logf("Lucia: the montage begun again: muscle stage %d -> %d", st.mus + 4, g_mont.musBefore + 4), st.mus = g_mont.musBefore, g_dirty = true, g_skinAt = 0;
     }
     else if (!g_mont.on && g_cutscene && inGym() && (level < was.level || (muscle > was.muscle && g_now - g_outfitAt < 1.0))) montBegin(level < was.level ? "the fat drop" : "a muscle step");
     // the mission begun again without a load: back to what she had
-    if (level >= was.level && muscle <= was.muscle && level == t.level && muscle == t.muscle && t.extra > 0 && (t.on || g_now - t.done < kStoryUndo)) {
+    if (level >= was.level && muscle <= was.muscle && level == t.level && muscle == t.muscle && t.total != 0 && (t.on || g_now - t.done < kStoryUndo)) {
         if (st.extra == t.now) {
             logf("Lucia: the story went back to its start: added stages %d -> %d", st.extra, t.extra);
             st.extra = t.extra, g_dirty = true;
@@ -2290,32 +2625,28 @@ void storyTick(const uint32_t* f) {
         return;
     }
     if (t.on && st.extra != t.now) t = Story{};  // changed by hand meanwhile: left alone
-    if (st.extra > 0 && id == kEnhancedId && was.id != kEnhancedId) {
-        if (!t.on) t = Story{true, was.level, was.muscle, st.extra, 0, 0, st.extra, g_now, -1e9};
+    if (muscle > was.muscle) t.guess = g_mont.guess = false;
+    if ((st.extra > 0 || (st.extra < 0 && (t.on || inGym()))) && id == kEnhancedId && was.id != kEnhancedId) {
+        if (!t.on) t = Story{true, was.level, was.muscle, st.extra, st.extra, 0, st.extra, g_now, -1e9};
         t.scenes = kScenes;
         storySet(st, level, "Enhanced");
     } else if (t.on) {
         if (level != was.level) storySet(st, level, "the game's fat level");  // the same stage, told from the new level
-    } else if (st.extra > 0 && g_cutscene && (level < was.level || (muscle > was.muscle && g_now - g_outfitAt < 1.0))) {
+    } else if ((st.extra != 0 || (level < was.level && g_now - g_outfitAt < 1.0)) && inGym() && g_cutscene && (level < was.level || (muscle > was.muscle && g_now - g_outfitAt < 1.0))) {
         storyBegin(st, was, level);
-    } else if (g_cutscene && muscle > was.muscle) {
+    } else if (g_cutscene && (muscle > was.muscle || level < was.level)) {
         g_rise = was, g_rise.changed = g_now;
     }
 }
 
-// Every tick: results of the background scan, the records checked, the level read, old saves at Max converted.
+// Every tick: results of the background scan, the records checked, the level read, old saves at High converted.
 void liveTick(int who) {
     while (g_holdTail < g_holdHead) {
         const HoldEv e = g_holdRing[uint32_t(g_holdTail++) % 16];
         State& st = g_st[e.who];
-        if (e.conv) {
-            ++st.extra;
-            logf("%s: Max -> High staged by the mod: extra %d (stage kept)", whoName(e.who), st.extra);
-        } else {
-            st.extra += e.delta;
-            logf("%s: the game went %s -> %s at night: held at %s, extra %+d -> %d", whoName(e.who), kVanillaName[e.from],
-                 kVanillaName[e.from + (e.delta >= 0 ? 1 : -1)], kVanillaName[e.to], e.delta, st.extra);
-        }
+        st.extra += e.delta;
+        logf("%s: the game went %s -> %s at night: held at %s, extra %+d -> %d", whoName(e.who), kVanillaName[e.from],
+             kVanillaName[e.from + (e.delta >= 0 ? 1 : -1)], kVanillaName[e.to], e.delta, st.extra);
         st.vanilla = e.to;
         g_dirty = true;
     }
@@ -2371,7 +2702,7 @@ void liveTick(int who) {
             logf("%s: muscle level %d (was %d here)", whoName(w), int(f[5]), st.muscle);
             st.muscle = int(f[5]), g_dirty = true;
         }
-        if (f[3] != 0 && !g_convert[w] && f[1] < 16 && recPut(g_rec[w].S + 12, 0) && recPut(g_rec[w].S + 8, uint32_t(lv)) && recPut(g_rec[w].S + 4, f[5] * 4 + uint32_t(lv)))
+        if (f[3] != 0 && f[1] < 16 && recPut(g_rec[w].S + 12, 0) && recPut(g_rec[w].S + 8, uint32_t(lv)) && recPut(g_rec[w].S + 4, f[5] * 4 + uint32_t(lv)))
             logf("%s: a step left waiting in the save taken back (level %s)", whoName(w), kVanillaName[lv]), f[3] = 0, f[2] = uint32_t(lv);
         if (st.vanilla != lv) {
             logf("%s: the game's fat level is %s (was %s here)", whoName(w), kVanillaName[lv], st.vanilla < 0 ? "?" : kVanillaName[st.vanilla]);
@@ -2379,12 +2710,22 @@ void liveTick(int who) {
             g_dirty = true;
         }
         if (w == LUCIA) storyTick(f);
-        // The game's own Max fat (a save from before 0.5, another mod, a level set elsewhere): at once High and one stage added, the same stage, so
-        // the game stays where it is held and gains go on as ours. Not in a scene (the story reads the level then) or while a change waits.
-        if (g_enabled && f[2] == uint32_t(kVanillaMax) && f[3] == 0 && f[5] <= 3 && f[1] == f[5] * 4 + 3 && !g_cutscene && !g_story.on &&
-            recPut(g_rec[w].S + 8, uint32_t(kHigh)) && recPut(g_rec[w].S + 4, f[5] * 4 + uint32_t(kHigh))) {
-            ++st.extra, st.vanilla = kHigh, g_dirty = true;
-            logf("%s: the game's Max fat taken as High + 1 (stage %s kept, added stages %d)", whoName(w), kStageName[stageOf(w)], st.extra);
+        if (st.extra < 0 && lv > 0 && f[3] == 0 && g_candidate < 0 && g_burst.empty()) {  // set to a higher level elsewhere: those below Low are over
+            logf("%s: %d below Low dropped: the game's level is %s", whoName(w), -st.extra, kVanillaName[lv]);
+            st.extra = 0, g_dirty = true;
+        }
+        // Stages on top of High (saves up to 1.1.1 kept the game there): one of them is the game's Max, the same stage. Only once it has been so for a
+        // while: not in a scene (the story reads the level then), while a change waits, or while a load may be under way (the stages are another save's then).
+        static uintptr_t highS[2] = {};
+        static double highAt[2] = {};
+        if (!(g_enabled && f[2] == uint32_t(kHigh) && st.extra > 0 && f[3] == 0 && f[5] <= 3 && f[1] == f[5] * 4 + uint32_t(kHigh) && !g_cutscene && !g_story.on && !g_mont.on &&
+              g_candidate < 0 && g_burst.empty()))
+            highS[w] = 0;
+        else if (highS[w] != g_rec[w].S)
+            highS[w] = g_rec[w].S, highAt[w] = g_now;
+        else if (g_now - highAt[w] >= 2.5 && recPut(g_rec[w].S + 8, uint32_t(kVanillaMax)) && recPut(g_rec[w].S + 4, f[5] * 4 + uint32_t(kVanillaMax))) {
+            --st.extra, st.vanilla = kVanillaMax, highS[w] = 0, g_dirty = true;
+            logf("%s: High + %d taken as the game's Max + %d (stage %s kept)", whoName(w), st.extra + 1, st.extra, kStageName[stageOf(w)]);
         }
     }
     // One search per load or change of character; the other one's record is found when it is played.
@@ -2604,11 +2945,12 @@ struct WeightSeen { int from, to; uint32_t raw[16]; };
 WeightSeen g_weightSeen[8];
 volatile LONG g_weightN = 0, g_weightReady = 0;
 // Asked for on a thread of the game's, so it has numbers of its own: weight = a * the game's + b, made when the bodies change.
-std::atomic<float> g_weightA[2][kStages], g_weightB[2][kStages];
+std::atomic<float> g_weightA[2][kAllStages], g_weightB[2][kAllStages];
 void publishWeights() {
     for (int w = 0; w < 2; ++w)
-        for (int st = 0; st < kStages; ++st) {
-            const float to = g_body[w].s.weight, t = to > 0 ? partOf(st) : 0.f;  // (none given: the game's)
+        for (int st = 0; st < kAllStages; ++st) {
+            const bool low = st >= kStages;
+            const float to = low ? g_lean[w].s.weight : g_body[w].s.weight, t = to > 0 ? (low ? lowPart(st) : partOf(st)) : 0.f;  // (none given: the game's)
             g_weightA[w][st] = 1.f - t, g_weightB[w][st] = to * t;
         }
 }
@@ -2622,7 +2964,7 @@ void weightTick() {  // each tick: the muscle levels the bodies were dressed for
 float stageWeight(int who, int stage, float game) {
     if (stage < 0) return game;
     const float fat = g_weightA[who][stage] * game + g_weightB[who][stage];
-    return game + (fat - game) * g_weightShare[who] + g_weightMore[who];
+    return game + (fat - game) * g_weightShare[who].load() + g_weightMore[who];
 }
 int ourWeight(int lb) {
     if (!g_enabled || lb < 100 || lb > 290) return lb;
@@ -3090,7 +3432,7 @@ bool textSetup() {
     g_txt.state = 1;
     return true;
 }
-bool isOurWords(const char* w) { return g_words && w >= g_words && w < g_words + kLevels * kStages * kWordsEach; }
+bool isOurWords(const char* w) { return g_words && w >= g_words && w < g_words + kLevels * kAllStages * kWordsEach; }
 
 // With the lock held: the label's entry looked up now; its words copied to g_fitSeen, then pointed at `want` (null:
 // the game's words). No C++ objects here (structured exception handling).
@@ -3148,19 +3490,19 @@ std::string levelName(int stage) {  // "Level 5", in the game's language
 }
 // The level for the texts, at once, as the game says its own; 0: the game's word.
 int textLevel(int w) { return g_muscleOn && g_muscleKnown[w] ? std::min(kLevels - 1, muscleLevel(w)) : 0; }
-const char* wordsFor(int who) { return g_words + (size_t(textLevel(who)) * kStages + stageOf(who)) * kWordsEach; }
+const char* wordsFor(int who) { return g_words + (size_t(textLevel(who)) * kAllStages + stageOf(who)) * kWordsEach; }
 bool buildWords() {
     if (g_wordsFrom == g_fitSeen && g_words) return true;
     const std::string t = g_fitSeen;
     const size_t at = t.rfind("~3~");
     if (at == std::string::npos) return false;
     // a new block each time (the game may be reading the old one)
-    char* w = static_cast<char*>(VirtualAlloc(nullptr, kLevels * kStages * kWordsEach, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    char* w = static_cast<char*>(VirtualAlloc(nullptr, kLevels * kAllStages * kWordsEach, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
     if (!w) return false;
     for (int l = 0; l < kLevels; ++l) {
         std::string head = t.substr(0, at);
         if (const size_t m = head.rfind("~2~"); l && m != std::string::npos) head.replace(m, 3, levelName(l));
-        for (int i = 0; i < kStages; ++i) snprintf(w + (size_t(l) * kStages + i) * kWordsEach, kWordsEach, "%s%s%s", head.c_str(), kStageName[i], t.substr(at + 3).c_str());
+        for (int i = 0; i < kAllStages; ++i) snprintf(w + (size_t(l) * kAllStages + i) * kWordsEach, kWordsEach, "%s%s%s", head.c_str(), kStageName[i], t.substr(at + 3).c_str());
     }
     g_words = w;
     g_wordsFrom = t;
@@ -3222,7 +3564,7 @@ bool rowWordsWork(int w, const char* want) {  // with the text lock held
         uint64_t sel = 0xFFFFFFFF00000000ull;
         TextEntry* e = g_txt.find(&sel, kLent[w], true, nullptr);
         if (!e || !e->vtable || e->vtable[1] != g_txt.getWords || !e->words) return false;
-        const bool ours = g_rowNames && e->words >= g_rowNames && e->words < g_rowNames + (kStages + kLevels) * 32 || g_reached && e->words >= g_reached && e->words < g_reached + 24 * kReachedEach;
+        const bool ours = g_rowNames && e->words >= g_rowNames && e->words < g_rowNames + (kAllStages + kLevels) * 32 || g_reached && e->words >= g_reached && e->words < g_reached + 24 * kReachedEach;
         if (!ours) g_lentWords[w] = e->words;
         const char* to = want ? want : g_lentWords[w];
         if (!to) return false;
@@ -3255,7 +3597,7 @@ void rowField(uintptr_t ctx) {
     if (label == kMuscleLabel) {
         const int w = g_pageWho.load(), mus = w >= 0 ? textLevel(w) : 0;
         if (!g_namesOn || !g_enabled || mus <= 0 || g_txt.state <= 0 || !g_rowNames) return;
-        char* const name = g_rowNames + (kStages + mus) * 32;
+        char* const name = g_rowNames + (kAllStages + mus) * 32;
         if (!name[0]) snprintf(name, 32, "%s", levelName(mus).c_str());
         if (!rowWords(2 + w, name)) return;
         g_lentOut[2 + w] = true;
@@ -3264,7 +3606,7 @@ void rowField(uintptr_t ctx) {
     }
     const int w = g_pageWho.exchange(-1);
     const int stage = w >= 0 ? stageOf(w) : -1;
-    if (!g_namesOn || !g_enabled || stage < 0 || stage >= kStages || g_txt.state <= 0 || !g_rowNames) return;
+    if (!g_namesOn || !g_enabled || stage < 0 || stage >= kAllStages || g_txt.state <= 0 || !g_rowNames) return;
     if (!rowWords(w, g_rowNames + stage * 32)) return;
     g_lentOut[w] = true;
     recPut(field, kLent[w]);
@@ -3284,9 +3626,9 @@ bool hookRow() {
         if (!peek(uintptr_t(tgt), cur, sizeof kSigRow) || cur[0] != 0xE9 || memcmp(cur + 5, kSigRow + 5, sizeof kSigRow - 5) != 0) return false;
     }
     if (!g_rowNames) {
-        char* n = static_cast<char*>(VirtualAlloc(nullptr, (kStages + kLevels) * 32, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        char* n = static_cast<char*>(VirtualAlloc(nullptr, (kAllStages + kLevels) * 32, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
         if (!n) return false;
-        for (int i = 0; i < kStages; ++i) snprintf(n + i * 32, 32, "%s", kStageName[i]);
+        for (int i = 0; i < kAllStages; ++i) snprintf(n + i * 32, 32, "%s", kStageName[i]);
         g_rowNames = n;
     }
     if (chain) {
@@ -4183,7 +4525,11 @@ void poseJob(uintptr_t job) {
             if (o.owner == owner && !o.shared) o.shared = true, g_sharedOwner.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    if (k->shoulder == 0 && k->turn <= 0 && k->gap == kNoGap) return;
+    if (k->shoulder == 0 && k->turn <= 0 && k->gap == kNoGap) {  // nothing asked for (any more): or its copies kept the angle of a fatter body, as long as another's arms were still moved
+        for (Owner& x : g_own)
+            if (x.skel == skel) x = Owner{};
+        return;
+    }
     Owner* o = nullptr;
     for (Owner& x : g_own)
         if (x.skel == skel) o = &x;
@@ -4282,14 +4628,14 @@ Shares stageShares(int who, int stage) {
 }
 // The gap kept between arms and hips (centimetres), kNoGap: none asked for. The same at every stage above the game's.
 float stageHips(int who, int stage) {  // (the fat's and the muscles': the wider one)
-    const float fat = stage > kVanillaMax && g_body[who].s.ok ? g_body[who].s.hipsGap[g_st[who].muscle > 0] : kNoGap;
+    const float fat = overMax(stage) && g_body[who].s.ok ? g_body[who].s.hipsGap[g_st[who].muscle > 0] : kNoGap;
     return shownAdded(who) > 0 && g_muscle[who].s.ok ? std::max(fat, g_muscle[who].s.hipsGap[1]) : fat;
 }
 // How a stage's belly swings: not at all up to the game's Max, then towards the body at Max.
 BellyMove stageBelly(int who, int stage) {
     const float m = shownAdded(who);
     BellyMove b;
-    if (stage > kVanillaMax && g_body[who].s.ok) b = g_body[who].s.belly, b.swing *= partOf(stage) * fatShare(who, shownMuscle(who));
+    if (overMax(stage) && g_body[who].s.ok) b = g_body[who].s.belly, b.swing *= partOf(stage) * fatShare(who, shownMuscle(who));
     else if (m > 0) b = g_muscle[who].s.belly, b.swing = 0;
     b.swing = std::min(kBellyMax, b.swing + g_muscle[who].s.belly.swing * m);
     return b;
@@ -4297,7 +4643,7 @@ BellyMove stageBelly(int who, int stage) {
 // The face a stage gets: none up to the game's Max, then towards the body at Max.
 Face stageFace(int who, int stage) {
     Face f{};
-    for (int i = 0; i < NF; ++i) f[i] = std::min(kFaceMost, std::max(-kFaceMost, g_body[who].s.face[i] * partOf(stage) * fatShare(who, shownMuscle(who)) + g_muscle[who].s.face[i] * shownAdded(who)));
+    for (int i = 0; i < NF; ++i) f[i] = std::min(kFaceMost, std::max(-kFaceMost, g_body[who].s.face[i] * partOf(stage) * fatShare(who, shownMuscle(who)) + g_muscle[who].s.face[i] * shownAdded(who) + g_lean[who].s.face[i] * lowPart(stage) * fatShare(who, shownMuscle(who))));
     return f;
 }
 // A garment's bone: GM_ and a layer (L00.., U00.., BRA, or SRFL: things worn on top of clothes), not GM_CULL.
@@ -4844,7 +5190,7 @@ void unbind() {
     g_sayAt = -1;
 }
 // Those at a stage of the game's own (or off), and without added muscles: nothing.
-bool shaped(const Want& w) { return w.stage > kVanillaMax || shownAdded(w.who) > 0; }
+bool shaped(const Want& w) { return overMax(w.stage) || shownAdded(w.who) > 0; }
 void tick(std::vector<Want> peds) {
     if (g_fault.load()) {
         if (!g_saidFault) g_saidFault = true, logf("clothes: a fault while posing: clothes size and shoulder width are off until restart");
@@ -4920,7 +5266,7 @@ void tick(std::vector<Want> peds) {
                 }
             Dressed& d = dress[pk.who];
             d = dressedAs(s, wornBy(pk.ped));
-            if (pk.stage <= kVanillaMax) {  // muscles only: the garments' sizes are for the fat stages
+            if (!overMax(pk.stage)) {  // muscles only: the garments' sizes are for the fat stages
                 for (Fit& f : d.fit) f = Fit{0, 0, 0, 0, 0, 0, 0, 0};
                 for (float& v : d.in) v = 0;
                 d.love = 0;
@@ -5223,15 +5569,22 @@ void outfitTick(int who, uintptr_t ped) {
     static uint64_t last = 0;
     static double nextAt = 0;
     if (who != LUCIA) { g_cutscene = false, lastPed = 0; return; }
-    g_cutscene = vh::invoke<BOOL>(0x5729033625EDA6F2ull) != 0;  // ANIMSCENE::_IS_CUTSCENE_PLAYING
-    if (!g_cutscene && !g_story.on && g_now < nextAt) return;
+    const bool cut = vh::invoke<BOOL>(0x5729033625EDA6F2ull) != 0;  // ANIMSCENE::_IS_CUTSCENE_PLAYING
+    if (cut && !g_cutscene) g_cutAt = g_now;
+    g_cutscene = cut;
+    if (!g_cutscene && !g_story.on && !g_mont.on && g_now < nextAt) return;
     nextAt = g_now + 0.5;
-    uint64_t sum = 0;
-    for (const auto& w : cfit::wornBy(ped))
-        if (w.cat != kBodyKit) sum += (uint64_t(w.cat) << 32 | w.item) * 0x9E3779B97F4A7C15ull ^ w.item;  // in any order
+    static int lastScene = kNoScene;
+    uint64_t sum = 0, clothes = 0;
+    for (const auto& w : cfit::wornBy(ped)) {
+        const uint64_t v = (uint64_t(w.cat) << 32 | w.item) * 0x9E3779B97F4A7C15ull ^ w.item;  // in any order
+        if (w.cat != kBodyKit) sum += v;
+        if (std::find(std::begin(kMontCats), std::end(kMontCats), w.cat) != std::end(kMontCats)) clothes += v;
+    }
     if (!sum) return;
-    if (ped == lastPed && sum != last) storyOutfit();
-    lastPed = ped, last = sum;
+    const int scene = montScene(clothes);
+    if (ped == lastPed ? sum != last : scene != kNoScene && scene != lastScene) storyOutfit(scene);
+    lastPed = ped, last = sum, lastScene = scene;
 }
 void tick(void*, double dt) {
     g_tickThread = GetCurrentThreadId();
@@ -5291,15 +5644,17 @@ void tick(void*, double dt) {
     if (!g_attrTried) {
         g_attrTried = true;
         if (hookAttrThunk()) logf("fat level report hooked (game+%X)", kAttrThunk);
-        else logf("fat level report: game+%X isn't what 1.0.2.1 has: the game's level can't be held at High", kAttrThunk);
+        else logf("fat level report: game+%X isn't what 1.0.2.1 has: a loss can't take the added stages first", kAttrThunk);
     }
     if (g_attrHooked) drainAttr();
     weightTick();
     drainWeights();
     rowTick();
     outfitTick(who, ped);
+    phaseTick();
     for (int w : {JASON, LUCIA}) muscleTick(w);
     liveTick(who);
+    calTick();
     levelTick(who);
     healthTick();
     strengthTick(who);
@@ -5409,27 +5764,53 @@ std::string plusText(const char* vanilla, int more) {  // " (vanilla High + 8)"
 void txtStage(void*, char* o, uint32_t n) {
     const int w = menuWho(), s = stageOf(w);
     if (s < 0) snprintf(o, n, "waiting for the game's level (load a save)");
-    else snprintf(o, n, "%s%s", kStageName[s], plusText(kVanillaName[g_st[w].vanilla], s - g_st[w].vanilla).c_str());
+    else snprintf(o, n, "%s%s", kStageName[s], plusText(kVanillaName[g_st[w].vanilla], s >= kStages ? kStages - 1 - s : s - g_st[w].vanilla).c_str());
 }
 void txtSlot(void*, char* o, uint32_t n) {
     if (g_loadedSlot < 0) snprintf(o, n, "none loaded yet");
     else snprintf(o, n, "slot %d", g_loadedSlot);
 }
 
-// By hand only on top of the game's High, where it is held anyway: added to a lower level they would go up and down with it.
+// Fat +1 / -1 and Muscle +1 / -1: through every level, the game's own set along with ours. While the story holds Lucia's fifth level
+// (the buffed phase) she keeps it and ours go on from it; else the game's top is its Max.
+bool stepFrom(int w, uint32_t* f) {  // the record and ours as they are now
+    if (!recOk(w, f)) return notifyf("The Game Record isn't found yet"), false;
+    if (f[3] != 0 || g_candidate >= 0) return notifyf("The game is changing the level itself: try again in a moment"), false;
+    State& s = g_st[w];
+    if (s.vanilla != int(f[2]) || s.muscle != int(f[5])) s.vanilla = int(f[2]), s.muscle = int(f[5]), g_dirty = true;
+    return true;
+}
+bool stepGame(int w, int muscle, int fat) {  // fat -1: as it is, with our stages (a level given drops them)
+    if (!setGameLevels(w, muscle, fat, true)) return false;
+    g_st[w].muscle = muscle, g_dirty = true;
+    if (fat >= 0) g_st[w].vanilla = fat;
+    return true;
+}
 void stepFat(int by) {
     const int w = menuWho();
     State& s = g_st[w];
-    if (s.vanilla < 0) return notifyf("The game's fat level isn't known yet");
-    if (s.vanilla < kHigh) return notifyf("The game's Fat Level has to be High for that (Tools > Set Game's Fat Level)");
-    const int to = std::max(std::min(0, s.extra), std::min(kStages - 1 - s.vanilla, s.extra + by));
-    if (to != s.extra) s.extra = to, g_dirty = true;
+    uint32_t f[6];
+    if (!stepFrom(w, f)) return;
+    const int was = stageOf(w), to = stageOrder(std::max(0, std::min(kAllStages - 1, stagePlace(was) + by)));
+    const int own = gameLevel(to), extra = to >= kStages ? kStages - 1 - to : to - own;
+    if (to == was) return notifyf("%s: Fat %s is the %s", whoName(w), kStageName[to], by > 0 ? "highest" : "lowest");
+    if (f[5] > 3 && missionHolds(w)) return notifyf("In the story's muscle phase Fat stays at Low 4 (see Unlock Weight Gain After Making Gainz)");
+    if (own != int(f[2])) {
+        const bool fifth = f[5] > 3;  // the game has no body for it with fat: its Max and ours
+        const int mus = fifth ? std::max(1, s.mus) : s.mus;
+        if (!stepGame(w, std::min(3, int(f[5])), own)) return;
+        s.mus = mus;
+    }
+    s.extra = extra, g_dirty = true, g_skinAt = 0;
+    logf("%s: fat stage by hand: %s -> %s (game's %s, extra %d)", whoName(w), kStageName[was], kStageName[to], kVanillaName[own], extra);
+    notifyf("%s: Fat %s", whoName(w), kStageName[to]);
 }
 void onGain(void*) { stepFat(1); }
 void onLose(void*) { stepFat(-1); }
 void onResetExtra(void*) { g_st[menuWho()].extra = g_st[menuWho()].mus = 0, g_dirty = true; }
 void onEnabled(void*, int32_t v) { g_enabled = v != 0; }
 void onNames(void*, int32_t v) { g_namesOn = v != 0; }
+void onUnlock(void*, int32_t v) { g_unlock = v != 0, g_phaseAt = 0; }
 void txtMuscle(void*, char* o, uint32_t n) {
     const int w = menuWho();
     const State& s = g_st[w];
@@ -5439,13 +5820,19 @@ void txtMuscle(void*, char* o, uint32_t n) {
 }
 void stepMuscle(int by) {
     const int w = menuWho();
+    State& s = g_st[w];
     uint32_t f[6];
-    if (!recOk(w, f) || f[5] < 3) return notifyf("The game's Muscle Level has to be 4 or 5 for that (Tools > Set Game's Muscle Level)");
-    const int low = f[5] > 3 ? 1 : 0, was = std::max(low, g_st[w].mus), to = std::max(low, std::min(topStage(w) - 4, was + by));
-    g_st[w].mus = to > low ? to : 0;  // (the game's Enhanced is level 5 without any of ours)
+    if (!stepFrom(w, f)) return;
+    const int was = muscleLevel(w), to = std::max(1, std::min(topStage(w), was + by));
+    if (to == was) return notifyf("%s: Muscle Level %d is the %s", whoName(w), to, by > 0 ? "highest" : "lowest");
+    const bool fifth = f[5] > 3 ? storyEnhanced(w) : w == LUCIA && missionHolds(w) && f[2] == 0 && s.extra <= 0;
+    if (f[5] > 3 && to < 5 && missionHolds(w)) return notifyf("In the story's muscle phase the game keeps her at Level 5 or higher");
+    const int own = to < 5 ? to - 1 : fifth ? 4 : 3, mus = to > (own > 3 ? 5 : 4) ? to - 4 : 0;
+    if (own != int(f[5]) && !stepGame(w, own, -1)) return;
+    s.mus = mus, g_dirty = true, g_skinAt = 0;
     if (skinPending(g_rec[w].S, false) == 1) g_pendOurs[w] = true;  // by hand: no waiting for the wardrobe
-    g_dirty = true, g_skinAt = 0;
-    logf("%s: muscle stage %d -> %d by hand", whoName(w), was + 4, to + 4);
+    logf("%s: muscle level by hand: %d -> %d (game's %d, ours %d)", whoName(w), was, to, own + 1, mus);
+    notifyf("%s: Muscle Level %d", whoName(w), to);
 }
 void onMuscleGain(void*) { stepMuscle(1); }
 void onMuscleLose(void*) { stepMuscle(-1); }
@@ -5531,7 +5918,12 @@ void clothesRows() {
 void shapesChanged() { ++cfit::g_version, publishWeights(); }
 struct Slider { std::string key; KeroItem item; bool whole; int set; int list = -1; };  // list: the value of its first entry
 constexpr int kParts = 8;
-const char* const kPartName[kParts] = {"Chest", "Belly and Waist", "Hips and Butt", "Legs", "Arms and Shoulders", "Back and Neck", "Face", "Pose, Physics, Weight"};
+const char* const kPartName[kParts] = {"Chest", "Belly and Waist", "Hips and Butt", "Legs", "Arms and Shoulders", "Back and Neck", "Face", "Pose, Physics and Weight"};
+// Two parts to a page, each under a heading: Kerosene gives an addon 32 pages and drops what is made after that.
+const char* partPageName(int part, int set) {
+    static const char* const kName[kParts / 2] = {"Chest, Belly and Waist", "Hips, Butt and Legs", "Arms, Shoulders, Back and Neck", "Face, Pose, Physics and Weight"};
+    return set == LEAN && part / 2 == 3 ? "Face and Weight" : kName[part / 2];
+}
 struct PartRow { int part; const char* key; const char* label; };
 const PartRow kPartRows[] = {  // the labels of Kerosene's Body Shape
     {0, "chest_fat", "Chest Fat"}, {0, "chest_muscle", "Chest Muscle"}, {0, "breast_size", "Breast Size"}, {0, "breast_height", "Breast Height"},
@@ -5545,13 +5937,13 @@ const PartRow kPartRows[] = {  // the labels of Kerosene's Body Shape
     {4, "biceps", "Biceps"}, {4, "triceps", "Triceps"}, {4, "forearm_fat", "Forearm Fat"}, {4, "forearm_muscle", "Forearm Muscle"},
     {5, "back_fat", "Back Fat"}, {5, "back_muscle", "Back Muscle"}, {5, "neck_fat", "Neck Fat"}, {5, "neck_muscle", "Neck Muscle"}};
 KeroItem g_lessFat = 0, g_skinRow[5] = {};
-KeroMenu g_bodyPage[2] = {}, g_partPage[2][kParts] = {}, g_defaultsPage[2] = {};  // the fat's, the muscles'
+KeroMenu g_bodyPage[SETS] = {}, g_partPage[SETS][kParts] = {}, g_defaultsPage[SETS] = {};  // the fat's, the muscles'
 std::vector<KeroItem> g_bodyRows;  // those there is no use for without a body
 std::vector<Slider> g_sliders;
-std::vector<Default> g_defaults[2];
+std::vector<Default> g_defaults[SETS];
 int g_pagesWho = -2;        // whose body the pages show; -1 nobody's, -2 to be made anew
 double g_bodySaveAt = 0;    // when changes are written, at the latest
-std::string stageText(int stage) { return std::to_string(stage + 1) + " - " + kStageName[stage]; }
+std::string stageText(int stage) { return std::to_string(stagePlace(stage) + 1) + " - " + kStageName[stage]; }
 
 float sliderVal(const Vals& v, const std::string& key) {
     if (key == "physics.belly_soft" || key == "physics.belly_rest") return valOf(v, key, 50.f);
@@ -5573,7 +5965,7 @@ void fillSliders() {
     g_filling = false;
 }
 void saveNow() {
-    for (int set : {FAT, MUSCLE})
+    for (int set : {FAT, MUSCLE, LEAN})
         for (int w = 0; w < 2; ++w) if (dirtyOf(set, w)) saveBody(w, set);
 }
 void changed() {
@@ -5595,7 +5987,7 @@ bool editBeat(int set) {
     if (!g_edit.on || g_edit.who != w) {
         g_edit.was = bodyOf(set, w).v;
         g_edit.on = true, g_edit.who = w, g_edit.set = set, g_skinAt = 0;
-        logf("editor: %s's %s opened", whoName(w), set ? "muscles" : "body");
+        logf("editor: %s's %s opened", whoName(w), kSetName[set]);
         ++cfit::g_version;
         fillSliders();
     }
@@ -5606,9 +5998,10 @@ void txtBody(void* u, char* o, uint32_t n) {
     const int set = slotIn(u);
     if (!editBeat(set)) snprintf(o, n, g_pagesWho < 0 ? "play as Jason or Lucia" : "none: defaults missing");
     else if (!g_enabled) snprintf(o, n, "none: Enabled is off");
-    else if (set == FAT) snprintf(o, n, "%s at %s", whoName(g_edit.who), stageText(kStages - 1).c_str());
+    else if (set != MUSCLE) snprintf(o, n, "%s at %s", whoName(g_edit.who), stageText(set == LEAN ? kLowest : kStages - 1).c_str());
     else snprintf(o, n, "%s, muscles at Max on %s", whoName(g_edit.who), shownStage(g_edit.who) < 0 ? "the fat now" : kStageName[shownStage(g_edit.who)]);
 }
+void txtHeading(void* u, char* o, uint32_t n) { editBeat(slotIn(u)), snprintf(o, n, "%s", ""); }
 void slide(void* u, float v) {
     const size_t i = size_t(slotIn(u));
     if (g_filling || i >= g_sliders.size() || !std::isfinite(v) || !editBeat(g_sliders[i].set)) return;
@@ -5637,7 +6030,7 @@ void onUndo(void* u) {
 void onLoadDefault(void* u) {
     const int set = slotIn(u) / 1000;
     const size_t i = size_t(slotIn(u) % 1000);
-    if (set > 1 || i >= g_defaults[set].size() || !editBeat(set)) return;
+    if (set >= SETS || i >= g_defaults[set].size() || !editBeat(set)) return;
     bodyOf(set, g_edit.who).v = g_defaults[set][i].v;
     changed();
     fillSliders();
@@ -5646,20 +6039,27 @@ void onLoadDefault(void* u) {
 // The pages of sliders: which a character has and how far each goes is their own.
 void makeParts(int who, int set) {
     void* c = C();
-    const bool mus = set == MUSCLE;
+    const bool mus = set == MUSCLE, lean = set == LEAN;
     KeroMenu* const pages = g_partPage[set];
     void* const which = reinterpret_cast<void*>(intptr_t(set));
     for (int i = 0; i < kParts; ++i) g_api->menu_clear(c, pages[i]);
     g_api->menu_clear(c, g_defaultsPage[set]);
     g_defaults[set].clear();
     if (who < 0) return;
-    for (int i = 0; i < kParts; ++i) g_api->add_info(c, pages[i], "Body Shown", "The body you are changing. It is saved when you go back.", txtBody, which);
+    for (int i = 0; i < kParts; i += 2) g_api->add_info(c, pages[i], "Body Shown", "The body you are changing. It is saved when you go back.", txtBody, which);
     auto next = [] { return reinterpret_cast<void*>(intptr_t(g_sliders.size())); };
+    // A part's heading: a text row without a text, as these pages scroll and one such row has to be in view (editBeat).
+    int headed = -1;
+    auto head = [&](int part) {
+        if (part != headed) headed = part, g_api->add_info(c, pages[part], (std::string("---- ") + (lean && part == 7 ? "Pause Menu" : kPartName[part]) + " ----").c_str(), "", txtHeading, which);
+    };
     auto whole = [&](int part, const std::string& key, const char* label, const char* desc, int lo, int hi, int step, const char* fmt) {
+        head(part);
         const KeroItem i = g_api->add_int(c, pages[part], label, desc, std::min(hi, std::max(lo, 0)), lo, hi, step, fmt, onSlideInt, next());
         g_sliders.push_back({key, i, true, set});
     };
     auto fine = [&](int part, const std::string& key, const char* label, const char* desc, float hi, float step, const char* fmt) {
+        head(part);
         const KeroItem i = g_api->add_float(c, pages[part], label, desc, 0.f, 0.f, hi, step, fmt, onSlideFloat, next());
         g_sliders.push_back({key, i, false, set});
     };
@@ -5668,11 +6068,18 @@ void makeParts(int who, int set) {
             if (strcmp(k.key, r.key) || !hasControl(who, k)) continue;
             int lo, hi;
             controlRange(who, k, lo, hi);
-            if (mus) lo = -100;
+            if (mus || lean) lo = -100;
             whole(r.part, std::string("body.") + r.key, r.label,
+                  lean ? "On top of what the character has at the game's Low. 0: as there, below 0: less." :
                   mus ? (k.kind == K_MUSCLE ? "On top of the game's muscle Level 4. 0: none added." : "On top of what the fat stage gives. 0: not changed by the muscles.")
                       : (k.kind == K_MUSCLE ? "On top of the muscle the character has now. 0: none added." : "0: the character's own size."), lo, hi, 1, "%d%%");
         }
+    if (lean) {
+        whole(6, "face.cheeks", "Cheeks", "Fuller cheeks, below 0 leaner.", -100, 200, 1, "%d%%");
+        whole(6, "face.jaw", "Jowls", "Fuller along the jaw, below 0 leaner.", -100, 200, 1, "%d%%");
+        whole(6, "face.chin", "Double Chin", "Below the chin, below 0 leaner.", -100, 200, 1, "%d%%");
+        whole(7, "stats.weight", "Weight", "The weight the pause menu shows at Min, in pounds. 0: the game's own number.", 0, 600, 1, "%d lb");
+    } else {
     whole(6, "face.cheeks", "Cheeks", mus ? "Fuller cheeks, below 0 leaner, on top of the fat's." : "Fuller cheeks.", mus ? -100 : 0, 200, 1, "%d%%");
     whole(6, "face.jaw", "Jowls", mus ? "Fuller along the jaw, below 0 leaner, on top of the fat's." : "Fuller along the jaw.", mus ? -100 : 0, 200, 1, "%d%%");
     whole(6, "face.chin", "Double Chin", mus ? "Below the chin, on top of the fat's." : "Below the chin.", mus ? -100 : 0, 200, 1, "%d%%");
@@ -5688,29 +6095,32 @@ void makeParts(int who, int set) {
     whole(7, "physics.belly_soft", "Belly Softness", mus ? "Higher: slower and softer. Only used at the game's own fat levels." : "Higher: slower and softer.", 0, 100, 1, "%d%%");
     whole(7, "physics.belly_rest", "Belly Settling", mus ? "Higher: it swings on for longer. Only used at the game's own fat levels." : "Higher: it swings on for longer.", 0, 100, 1, "%d%%");
     whole(7, "stats.weight", mus ? "Weight Added" : "Weight", mus ? "Pounds the muscles at Max add to the pause menu's weight; the levels between add their share." : "The weight the pause menu shows, in pounds. 0: the game's own number.", 0, mus ? 200 : 600, 1, "%d lb");
+    }
     g_api->add_info(c, g_defaultsPage[set], "Body Shown", "Loading one replaces every slider. Undo Changes takes it back.", txtBody, which);
     g_defaults[set] = listDefaults(who, set);
     for (size_t i = 0; i < g_defaults[set].size(); ++i)
-        g_api->add_action(c, g_defaultsPage[set], g_defaults[set][i].name.c_str(), mus ? "Makes these the muscles at Max." : "Makes this the body at Max.", onLoadDefault,
+        g_api->add_action(c, g_defaultsPage[set], g_defaults[set][i].name.c_str(), mus ? "Makes these the muscles at Max." : lean ? "Makes this the body at Min." : "Makes this the body at Max.", onLoadDefault,
                           reinterpret_cast<void*>(intptr_t(set * 1000 + int(i))));
 }
 void txtSkin(void*, char* o, uint32_t n);
 void makePages(void* c, KeroMenu page) {
     g_bodyRows.clear();
-    for (int set : {FAT, MUSCLE}) {
-        const bool mus = set == MUSCLE;
+    for (int set : {FAT, MUSCLE, LEAN}) {
+        const bool mus = set == MUSCLE, lean = set == LEAN;
         void* const which = reinterpret_cast<void*>(intptr_t(set));
-        const KeroMenu top = g_bodyPage[set] = g_api->menu_create(c, mus ? "Heavy Weight Max Muscles" : "Heavy Weight Max Fat");
-        g_api->add_link(c, page, mus ? "Edit Max Muscles" : "Edit Max Fat", mus ? "Make the muscles at Max yourself. The muscle levels grow evenly towards them: Lucia's from the game's level 5, Jason's from 4."
+        const KeroMenu top = g_bodyPage[set] = g_api->menu_create(c, mus ? "Heavy Weight Max Muscles" : lean ? "Heavy Weight Min Fat" : "Heavy Weight Max Fat");
+        g_api->add_link(c, page, mus ? "Edit Max Muscles" : lean ? "Edit Min Fat" : "Edit Max Fat", lean ? "Make the body at Min yourself, the thinnest. Low 3 to Low 1 grow evenly towards it from the game's Low (Low 4)." : mus ? "Make the muscles at Max yourself. The muscle levels grow evenly towards them: Lucia's from the game's level 5, Jason's from 4."
                                                                               : "Make the body at Max fat yourself. The stages below grow evenly towards it.", top);
         g_defaultsPage[set] = g_api->menu_create(c, "Load Preset");
-        for (int i = 0; i < kParts; ++i) g_partPage[set][i] = g_api->menu_create(c, (std::string(mus ? "Muscles: " : "Fat: ") + kPartName[i]).c_str());
-        g_api->add_info(c, top, "Body Shown", mus ? "While you are here, the character you play has the muscles at Max, on the fat it has (or that of Tools > Preview Fat). Saved when you go back."
+        for (int i = 0; i < kParts; ++i)
+            g_partPage[set][i] = i % 2 ? g_partPage[set][i - 1]
+                                 : g_api->menu_create(c, (std::string(mus ? "Muscles: " : lean ? "Min Fat: " : "Fat: ") + partPageName(i, set)).c_str());
+        g_api->add_info(c, top, "Body Shown", lean ? "While you are here, the character you play has the body at Min, whatever the stage. It is saved when you go back." : mus ? "While you are here, the character you play has the muscles at Max, on the fat it has (or that of Tools > Preview Fat). Saved when you go back."
                                                   : "While you are here, the character you play has the body at Max, whatever the stage. It is saved when you go back.", txtBody, which);
-        g_bodyRows.push_back(g_api->add_link(c, top, "Load Preset", mus ? "Start from ready-made muscles." : "Start from one of the ready-made bodies.", g_defaultsPage[set]));
+        g_bodyRows.push_back(g_api->add_link(c, top, "Load Preset", mus ? "Start from ready-made muscles." : lean ? "Start from a ready-made body, or from the game's own." : "Start from one of the ready-made bodies.", g_defaultsPage[set]));
         g_bodyRows.push_back(g_api->add_action(c, top, "Undo Changes", "Back to how this body was when you opened this page.", onUndo, which));
         if (mus) g_bodyRows.push_back(g_lessFat = g_api->add_int(c, top, "Replace Fat", "How much of your Max Fat body, and of the weight it adds, the muscles at Max take away. 0: none, 50: half of it stays, 100: only the game's own fat stays. "
-                                                                   "Seen on fat stages above the game's (Tools > Preview Fat).", 0, 0, 100, 1, "%d%%", onSlideInt, nullptr));
+                                                                   "The same for what your Min Fat body takes off below Low 4. Seen on those fat stages (Tools > Preview Fat).", 0, 0, 100, 1, "%d%%", onSlideInt, nullptr));
         if (mus) {
             const KeroMenu skin = g_api->menu_create(c, "Muscles: Skin Detail Texture");
             g_bodyRows.push_back(g_api->add_link(c, top, "Skin Detail Texture", "Which of the game's normal maps the added muscle levels get.", skin));
@@ -5724,7 +6134,7 @@ void makePages(void* c, KeroMenu page) {
             g_skinRow[4] = g_api->add_list(c, skin, "Muscle+Fat Map 2 From", "The muscle level from which on Map 2 is used. Always at least one level after Map 1.", kFrom, 8, 4, onSlideInt, reinterpret_cast<void*>(intptr_t(5)));
             g_api->add_info(c, skin, "Current Skin Texture", "The skin detail worn now.", txtSkin, nullptr);
         }
-        for (int k = 0; k < kParts; ++k) g_bodyRows.push_back(g_api->add_link(c, top, kPartName[k], "", g_partPage[set][k]));
+        for (int k = 0; k < kParts; k += 2) g_bodyRows.push_back(g_api->add_link(c, top, partPageName(k, set), "", g_partPage[set][k]));
     }
     g_pagesWho = -2, g_edit = Edit{};
 }
@@ -5740,13 +6150,13 @@ void editTick(int who) {
         g_sliders.push_back({"skin.fat_from", g_skinRow[2], true, MUSCLE, 5});
         g_sliders.push_back({"skin.fat_map2", g_skinRow[3], true, MUSCLE, 0});
         g_sliders.push_back({"skin.fat_from2", g_skinRow[4], true, MUSCLE, 5});
-        for (int set : {FAT, MUSCLE}) makeParts(who, set);
+        for (int set : {FAT, MUSCLE, LEAN}) makeParts(who, set);
         for (KeroItem i : g_bodyRows) g_api->item_set_visible(C(), i, who >= 0 && g_body[who].s.ok ? 1 : 0);
     }
     if (g_edit.on && g_now - g_edit.beat > ((g_api->get_state(C()) & KEROSENE_STATE_MENU_OPEN) ? 1.0 : 0.3)) editEnd();
-    if ((g_bodyDirty[0] || g_bodyDirty[1] || g_muscleDirty[0] || g_muscleDirty[1]) && g_now >= g_bodySaveAt) saveNow();
+    if ((g_bodyDirty[0] || g_bodyDirty[1] || g_muscleDirty[0] || g_muscleDirty[1] || g_leanDirty[0] || g_leanDirty[1]) && g_now >= g_bodySaveAt) saveNow();
 }
-void onPreviewStage(void*, int32_t v) { g_previewStage = std::max(0, std::min(kStages - 1, v)), g_skinAt = 0; }
+void onPreviewStage(void*, int32_t v) { g_previewStage = stageOrder(std::max(0, std::min(kAllStages - 1, v))), g_skinAt = 0; }
 void onPreviewMuscle(void*, int32_t v) { g_previewMuscle = v != 0, g_skinAt = 0, ++cfit::g_version; }
 void onPreviewMuscleAt(void*, int32_t v) { g_previewMuscleAt = std::max(0, std::min(kPreviewMuscles - 1, v)), g_skinAt = 0, ++cfit::g_version; }
 void onSetMuscle(void* u) {
@@ -5786,7 +6196,13 @@ DWORD cleanUp() {
     liveStopFind();
     unhookSaves();
     dropCandidate();
+    if (g_lentAt >= 0 && g_rec[LUCIA].object && !g_unlock) {
+        uint32_t lock = 0;
+        if (rd(g_rec[LUCIA].object + 76, lock)) recPut(g_rec[LUCIA].object + 76, lock | 1);
+        g_lentAt = -1;
+    }
     skinOff();
+    calClose();
     unhookSetter();
     unhookAttrThunk();
     unhookMakeText();
@@ -5816,7 +6232,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "%s", WS_ID);
     snprintf(out->name, sizeof out->name, "Heavy Weight");
-    snprintf(out->version, sizeof out->version, "1.1.1");
+    snprintf(out->version, sizeof out->version, "1.2.0");
     return KEROSENE_OK;
 }
 
@@ -5836,12 +6252,12 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     const KeroMenu page = api->menu_create(c, "Heavy Weight");
     const KeroMenu tools = api->menu_create(c, "Heavy Weight Tools");
     api->add_info(c, page, "Character", "Whose body is shaped now.", txtWho, nullptr);
-    api->add_info(c, page, "Fat", "The fat stage now (14 stages: Low, Medium 1-3, Chubby 1-4, High 1-5, Max), then the game's own level and the stages added to it.",
+    api->add_info(c, page, "Fat", "The fat stage now (18 stages: Min, Low 1-4, Medium 1-3, Chubby 1-4, High 1-5, Max), then the game's own level and the stages added to it.",
                   txtStage, nullptr);
     api->add_info(c, page, "Muscles", "The muscle level now (Level 1 to 10, 11 for Lucia after a story mission), then the game's own level and the levels added to it.", txtMuscle, nullptr);
     api->add_info(c, page, "Save", "The save slot loaded: stages are kept per slot when the game saves.", txtSlot, nullptr);
     api->add_info(c, page, "Game Record", "The fitness script's own record of each character (found in the background): its fat level and the "
-                  "change it will make tonight. From High on, a gain is taken as a stage and the game stays at High.", txtLive, nullptr);
+                  "change it will make tonight. At Max a day with a calorie surplus adds a stage, at Low one with a deficit takes one; the game stays where it is.", txtLive, nullptr);
     const KeroItem en = api->add_toggle(c, page, "Enabled", "Off: the game's own body.", 1, onEnabled, nullptr);
     const KeroItem nm = api->add_toggle(c, page, "Stage Names In Fitness App",
                                         "The Fitness app's Body Fat line and the pause menu's show the stage (e.g. Chubby 2) instead of the game's level.", 1, onNames, nullptr);
@@ -5850,7 +6266,9 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     const KeroItem bp = api->add_toggle(c, page, "Belly Physics", "The belly swings as the body moves, and the clothes over it too: nothing at the game's own sizes, more with every stage (how much: Edit Max Fat). Needs Clothes Fit on.", 1, onBelly, nullptr);
     const KeroItem hp = api->add_toggle(c, page, "Arms Avoid Hips", "Each arm is pushed softly off its own hip, butt and thigh when they come too close. How close they may come: "
                                         "Edit Max Fat. Needs Clothes Fit on.", 1, onHips, nullptr);
-    for (KeroItem i : {en, nm, cf, bp, hp}) api->item_set_saved(c, i, 1);
+    const KeroItem ul = api->add_toggle(c, page, "Unlock Weight Gain After Making Gainz", "After Making Gainz the story locks Lucia's weight for a while. On: sets muscle to Max instead of Enhanced, allowing gaining and losing fat. "
+                                        "Off (closer to vanilla): muscle remains on Enhanced, weight can't be gained or lost (will stay at Low 4).", 1, onUnlock, nullptr);
+    for (KeroItem i : {en, nm, cf, bp, hp, ul}) api->item_set_saved(c, i, 1);
     makePages(c, page);
     api->add_info(c, page, "Clothes Fit Now", "How far clothes are moved off the body now (the furthest point), and the shoulder width added.", txtFit, nullptr);
     const KeroMenu clothes = api->menu_create(c, "Heavy Weight Clothes");
@@ -5892,15 +6310,15 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     api->add_action(c, clothes, "Back to Defaults", "Forgets the sizes of what is worn now.", onGarmentReset, nullptr);
     api->add_link(c, page, "Tools", "Change the stage by hand, preview stages, reload settings files.", tools);
 
-    api->add_action(c, tools, "Extra Fat +1", "One fat stage up now. The game's Fat Level has to be High.", onGain, nullptr);
-    api->add_action(c, tools, "Extra Fat -1", "One added fat stage down now.", onLose, nullptr);
-    api->add_action(c, tools, "Extra Muscle +1", "One muscle level up now. The game's Muscle Level has to be 4 or 5.", onMuscleGain, nullptr);
-    api->add_action(c, tools, "Extra Muscle -1", "One added muscle level down now.", onMuscleLose, nullptr);
+    api->add_action(c, tools, "Fat +1", "One fat level up now, from Min to Max. The game's own level is set along with it, so it goes into your next save.", onGain, nullptr);
+    api->add_action(c, tools, "Fat -1", "One fat level down now, to Min. The game's own level is set along with it.", onLose, nullptr);
+    api->add_action(c, tools, "Muscle +1", "One muscle level up now, to 10 (Lucia 11). The game's own level is set along with it, so it goes into your next save.", onMuscleGain, nullptr);
+    api->add_action(c, tools, "Muscle -1", "One muscle level down now, to 1 (Lucia 5 in the story's muscle phase). The game's own level is set along with it.", onMuscleLose, nullptr);
     api->add_action(c, tools, "Back to the Game's Level", "Drops every added stage.", onResetExtra, nullptr);
     api->add_toggle(c, tools, "Preview Fat", "Show the fat stage below instead of the real one, with its skin detail (nothing is saved).", 0, onPreview, nullptr);
-    static const char* names[kStages];
-    for (int i = 0; i < kStages; ++i) names[i] = kStageName[i];
-    g_previewItem = api->add_list(c, tools, "Fat Stage", "The fat stage shown while Preview Fat is on.", names, kStages, 0, onPreviewStage, nullptr);
+    static const char* names[kAllStages];
+    for (int i = 0; i < kAllStages; ++i) names[i] = kStageName[stageOrder(i)];
+    g_previewItem = api->add_list(c, tools, "Fat Stage", "The fat stage shown while Preview Fat is on.", names, kAllStages, stagePlace(0), onPreviewStage, nullptr);
     api->add_toggle(c, tools, "Preview Muscles", "Show the muscle level below on the body, with its skin detail (nothing is saved).", 0, onPreviewMuscle, nullptr);
     static const char* const kMuscleName[kPreviewMuscles] = {"Level 1", "Level 2", "Level 3", "Level 4", "Vanilla Level 5", "Vanilla Level 5, Steroids", "Level 5", "Level 6", "Level 7", "Level 8", "Level 9", "Level 10", "Level 11"};
     api->add_list(c, tools, "Muscle Level", "The muscle level shown while Preview Muscles is on: the game's own levels, then the added ones from Level 5 on. Vanilla Level 5 is for Lucia without fat, else Level 4 is shown.", kMuscleName, kPreviewMuscles, kPreviewMuscles - 1, onPreviewMuscleAt, nullptr);
@@ -5910,7 +6328,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     for (KeroMenu m : {gm, gf}) api->add_info(c, m, "Now", "The game's own levels of the character you play.", txtGameLevels, nullptr);
     static const char* const kMus[5] = {"Level 1 (Low)", "Level 2 (Medium)", "Level 3 (High)", "Level 4 (Max)", "Level 5 (Enhanced: Lucia, sets Fat to Low)"};
     for (int i = 0; i < 5; ++i) api->add_action(c, gm, kMus[i], "The body follows in a moment.", onSetMuscle, reinterpret_cast<void*>(intptr_t(i)));
-    for (int i = 0; i < 4; ++i) api->add_action(c, gf, kVanillaName[i], i < 3 ? "The body follows in a moment. From muscle Level 5 it goes to Level 4." : "For testing: with Enabled on, the mod takes the game's Max at once as High and one stage added. Switch Enabled off first to keep it, e.g. for a save.", onSetFat, reinterpret_cast<void*>(intptr_t(i)));
+    for (int i = 0; i < 4; ++i) api->add_action(c, gf, kVanillaName[i], i < 3 ? "The body follows in a moment. Drops the added fat stages. From muscle Level 5 it goes to Level 4." : "The body follows in a moment. The added stages go on from here.", onSetFat, reinterpret_cast<void*>(intptr_t(i)));
     api->add_info(c, tools, "Current Skin Texture", "The skin detail (normal map) worn now. At the game's own level 5 the story's choice decides. Which one our stages get: Edit Max Muscles > Skin Detail Texture.", txtSkin, nullptr);
     api->add_action(c, tools, "Reload Settings Files", "Reads garments.ini and the bodies (the folders presets and defaults) again, after a change by hand.", onReload, nullptr);
 
@@ -5920,7 +6338,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     const bool early = !g_patched.empty();
     if (hookSaves()) logf("save watch: %d import(s) of CreateFileW in the layer hooked%s", int(g_patched.size()), early ? " since the plugin was loaded" : "");
     else logf("save watch: CreateFileW import not found: stages are not kept per save");
-    logf("Heavy Weight 1.1.1 started (data: %s)", dir);
+    logf("Heavy Weight 1.2.0 started (data: %s)", dir);
     return KEROSENE_OK;
 }
 
