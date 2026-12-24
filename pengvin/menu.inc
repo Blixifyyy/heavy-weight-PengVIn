@@ -41,7 +41,7 @@ struct View {
     std::string desc, hint;
     // the header of the Heavy Weight style: who, the stage shown (Preview and the body at Max as well), the weight
     std::string who, stageName, other;
-    int stage = -1, lb = 0;
+    int stage = -1, place = 0, lb = 0;  // place: where the stage is from Min (0) to Max (kAllStages - 1)
     std::vector<std::pair<std::string, std::string>> keys;  // key, what it does
 };
 std::mutex g_viewLock;
@@ -270,6 +270,9 @@ void menuLayout() {
             }
             RowView r;
             r.label = it.label, r.kind = it.kind, r.value = valueText(it), r.on = it.kind == K_TOGGLE && it.value != 0;
+            // ("---- Chest ----": a part's heading on the editors' pages, a text row to Kerosene; a section here)
+            if (it.kind == K_INFO && it.label.size() > 10 && it.label.compare(0, 5, "---- ") == 0 && it.label.compare(it.label.size() - 5, 5, " ----") == 0)
+                r.kind = K_HEADER, r.label = it.label.substr(5, it.label.size() - 10), r.value.clear();
             r.adjustable = it.kind == K_INT || it.kind == K_FLOAT || it.kind == K_LIST || it.kind == K_TOGGLE;
             if ((it.kind == K_INT || it.kind == K_FLOAT) && it.hi > it.lo) r.frac = float(std::min(1.0, std::max(0.0, (it.value - it.lo) / (it.hi - it.lo))));
             if (i == at.sel && selectable(it)) v.sel = int(v.rows.size()), v.desc = it.desc;
@@ -291,13 +294,14 @@ void menuLayout() {
                 const int game = g_gameLb[me].load(std::memory_order_relaxed);
                 // (not seen yet: the story script's own pounds at the game's High, Lucia 134, Jason about 220)
                 // At the game's own levels the weight is the game's, by body type: not shown until the pause menu told it.
-                v.lb = game <= 0 && v.stage <= kVanillaMax ? 0 : int(std::lround(stageWeight(me, v.stage, float(game > 0 ? game : me == LUCIA ? 134 : 220))));
+                v.lb = game <= 0 && !overMax(v.stage) ? 0 : int(std::lround(stageWeight(me, v.stage, float(game > 0 ? game : me == LUCIA ? 134 : 220))));
+                v.place = stagePlace(v.stage);
             }
             const int o = 1 - me, os = stageOf(o);
             v.other = std::string(whoName(o)) + ": " + (os < 0 ? "level not known" : kStageName[os]) + (g_others.empty() ? "" : " (here)");
         }
 #ifdef HW_MENU_PREVIEW
-        else v.who = "Lucia", v.stage = 6, v.stageName = kStageName[6], v.lb = 247, v.other = "Jason: High 3";  // (the offline preview only)
+        else v.who = "Lucia", v.stage = 6, v.place = stagePlace(6), v.stageName = kStageName[6], v.lb = 247, v.other = "Jason: High 3";  // (the offline preview only)
 #endif
     }
     std::lock_guard<std::mutex> l(g_viewLock);
@@ -517,17 +521,17 @@ void drawCards(const Paint& p, const View& v, const Theme& T) {
         p.text(x + pad, y + 28 * s, 34 * s, v.who.empty() ? "Not Jason or Lucia" : v.who, 26, kText);
         if (v.stage >= 0) {
             p.text(x + w - pad, y + 28 * s, 34 * s, v.stageName, 24, T.accent, 2);
-            // fourteen segments: the game's own four, then ours, filled up to the stage shown
-            const float my = y + 72 * s, segGap = 3 * s, segW = (w - 2 * pad - segGap * float(kStages - 1)) / float(kStages);
-            for (int i = 0; i < kStages; ++i) {
+            // a segment a stage, from Min to Max: ours below the game's Low, the game's own four, ours above; filled up to the stage shown
+            const float my = y + 72 * s, segGap = 3 * s, segW = (w - 2 * pad - segGap * float(kAllStages - 1)) / float(kAllStages);
+            for (int i = 0; i < kAllStages; ++i) {
                 const float sx = x + pad + float(i) * (segW + segGap);
-                const float* c = i <= v.stage ? (i <= kVanillaMax ? kGame : T.accent) : kEmpty;
-                p.rect(sx, my, segW, (i == v.stage ? 14 : 10) * s, c, 2);
+                const float* c = i <= v.place ? (i >= kLows && i <= kLows + kVanillaMax ? kGame : T.accent) : kEmpty;
+                p.rect(sx, my, segW, (i == v.place ? 14 : 10) * s, c, 2);
             }
-            p.text(x + pad, my + 18 * s, 18 * s, "Low", 12, kDim);
+            p.text(x + pad, my + 18 * s, 18 * s, "Min", 12, kDim);
             p.text(x + w - pad, my + 18 * s, 18 * s, "Max", 12, kDim, 2);
             char b[64];
-            snprintf(b, sizeof b, "Stage %d of %d", v.stage + 1, kStages);
+            snprintf(b, sizeof b, "Stage %d of %d", v.place + 1, kAllStages);
             p.text(x + w * 0.5f, my + 18 * s, 18 * s, b, 12, kDim, 1);
             snprintf(b, sizeof b, "%d lb", v.lb);
             if (v.lb > 0) p.text(x + pad, my + 36 * s, 20 * s, b, 16, kText);
@@ -716,13 +720,14 @@ void drawPengvin(const Paint& p, const View& v, const Theme& T) {
         if (v.stage >= 0) {
             p.text(bx + 12 * s, y + 6 * s, 22 * s, v.who, 16, kText);
             p.text(bx + bw - 12 * s, y + 6 * s, 22 * s, v.stageName, 16, kSoft, 2);
-            const float my = y + 32 * s, segGap = 3 * s, segW = (bw - 24 * s - segGap * float(kStages - 1)) / float(kStages);
-            for (int i = 0; i < kStages; ++i)
-                p.rect(bx + 12 * s + float(i) * (segW + segGap), my, segW, 8 * s, i <= v.stage ? (i <= kVanillaMax ? kGame : kAccent) : kLine, 2);
+            // from Min to Max: the stages below the game's Low, the game's own four, then the ones above
+            const float my = y + 32 * s, segGap = 3 * s, segW = (bw - 24 * s - segGap * float(kAllStages - 1)) / float(kAllStages);
+            for (int i = 0; i < kAllStages; ++i)
+                p.rect(bx + 12 * s + float(i) * (segW + segGap), my, segW, 8 * s, i <= v.place ? (i >= kLows && i <= kLows + kVanillaMax ? kGame : kAccent) : kLine, 2);
             char b[64];
             snprintf(b, sizeof b, "%d lb", v.lb);
             if (v.lb > 0) p.text(bx + 12 * s, my + 14 * s, 20 * s, b, 13, kMuted);
-            snprintf(b, sizeof b, "Stage %d of %d", v.stage + 1, kStages);
+            snprintf(b, sizeof b, "Stage %d of %d", v.place + 1, kAllStages);
             p.text(bx + bw * 0.5f, my + 14 * s, 20 * s, b, 12, kQuiet, 1);
             if (!v.other.empty()) p.text(bx + bw - 12 * s, my + 14 * s, 20 * s, p.fit(v.other, 12, bw * 0.42f), 12, kQuiet, 2);
         } else {

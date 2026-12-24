@@ -327,9 +327,9 @@ std::vector<std::vector<KeroItem>> g_order;  // each page's rows as the addon fi
 bool g_sealed = false;              // PengVIn takes no more settings
 KeroTickFn g_tick = nullptr;
 void* g_tickUser = nullptr;
-bool g_editOn = false;              // "Edit Max Fat" or "Edit Max Muscles" (PengVIn has no page open to tell)
-int g_editSet = 0;                  // which of the two: FAT, MUSCLE
-pengvin_config_id_t g_editId[2] = {0, 0};
+bool g_editOn = false;              // "Edit Max Fat", "Edit Max Muscles" or "Edit Min Fat" (PengVIn has no page open to tell)
+int g_editSet = 0;                  // which of them: FAT, MUSCLE, LEAN
+pengvin_config_id_t g_editId[3] = {0, 0, 0};
 
 Item* item(KeroItem i) { return i >= 1 && i <= g_items.size() ? &g_items[i - 1] : nullptr; }
 std::string title(KeroMenu m) { return m >= 1 && m <= g_menus.size() ? g_menus[m - 1] : std::string(); }
@@ -341,12 +341,13 @@ std::string prefix(KeroMenu m) {
     if (t == "Heavy Weight Clothes") return "Clothes: ";
     if (t == "Heavy Weight Max Fat") return "Max Fat: ";
     if (t == "Heavy Weight Max Muscles") return "Max Muscles: ";
-    if (t == "Load Preset") {  // one for the fat, one for the muscles, made in that order
-        for (KeroMenu i = 1; i < m; ++i)
-            if (title(i) == t) return "Max Muscles: Load ";
-        return "Max Fat: Load ";
+    if (t == "Heavy Weight Min Fat") return "Min Fat: ";
+    if (t == "Load Preset") {  // one for each editor, made in this order: Max Fat, Max Muscles, Min Fat
+        int before = 0;
+        for (KeroMenu i = 1; i < m; ++i) before += title(i) == t;
+        return before == 0 ? "Max Fat: Load " : before == 1 ? "Max Muscles: Load " : "Min Fat: Load ";
     }
-    return t + ": ";  // ("Fat: Chest", "Muscles: Chest", "Muscles: Skin Detail Texture")
+    return t + ": ";  // ("Fat: Chest and Belly", "Muscles: Legs and Arms", "Min Fat: ...", "Muscles: Skin Detail Texture")
 }
 std::string keyOf(const Item& it) {
     std::string k;
@@ -470,11 +471,12 @@ void cbStatus(uintptr_t, pengvin_config_id_t) {
     for (char c : s) line += c == '\n' ? std::string("; ") : std::string(1, c);
     toast("Heavy Weight: " + line, 9000);
 }
-void cbEdit(uintptr_t set, pengvin_config_id_t, bool v) {  // (one of the two at a time)
-    const int s = set ? 1 : 0;
+void cbEdit(uintptr_t set, pengvin_config_id_t, bool v) {  // (one of them at a time)
+    const int s = set < 3 ? int(set) : 0;
     if (v) {
         g_editOn = true, g_editSet = s;
-        if (g_editId[1 - s] && g_sealed) g_host->config.set_bool(g_host->config.ctx, g_editId[1 - s], false);
+        for (int o = 0; o < 3; ++o)
+            if (o != s && g_editId[o] && g_sealed) g_host->config.set_bool(g_host->config.ctx, g_editId[o], false);
     } else if (g_editSet == s) {
         g_editOn = false;
     }
@@ -696,7 +698,7 @@ void settleFiles() {
         if (stat((from + "faces.bin").c_str(), &a) == 0 && (!have || a.st_size != b.st_size || a.st_mtime > b.st_mtime)) copyFile(from + "faces.bin", g_dataDir + "faces.bin");
     }
     // the ready-made bodies and muscles: always the mod's own (a newer version brings new ones)
-    for (const char* sub : {"defaults", "defaults/muscle"}) {
+    for (const char* sub : {"defaults", "defaults/muscle", "defaults/min"}) {
         mkdir((g_dataDir + sub).c_str(), 0755);
         if (DIR* d = opendir((from + sub).c_str())) {
             while (dirent* e = readdir(d))
@@ -800,6 +802,10 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(const p
                                       view(std::string("While on, the character you play has the muscles at Max, on the fat it has, and the Max Muscles settings below change them. "
                                                        "They are saved when you switch this off.")),
                                       false, cbEdit, 1);
+        g_editId[2] = c.register_bool(c.ctx, view(std::string("edit_body_at_min")), view(std::string("Edit Min Fat")),
+                                      view(std::string("While on, the character you play has the body at Min, the thinnest, whatever the stage, and the Min Fat settings below change it. "
+                                                       "It is saved when you switch this off.")),
+                                      false, cbEdit, 2);
         for (pengvin_config_id_t id : g_editId)
             if (id) c.set_bool(c.ctx, id, false);  // (each session starts with them off)
 
@@ -819,7 +825,7 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(const p
         if (kerosene_addon_init(&g_kapi) != KEROSENE_OK) return hostLog(PENGVIN_LOG_ERROR, "the addon did not start"), false;
         // The pages of Body Shapes are Jason's or Lucia's: both are made now, as PengVIn takes settings only at the start.
         for (int who : {int(JASON), int(LUCIA), -1})
-            for (int set : {int(FAT), int(MUSCLE)}) makeParts(who, set);
+            for (int set : {int(FAT), int(MUSCLE), int(LEAN)}) makeParts(who, set);
         g_pagesWho = -2;
         addLookRows();  // (Tools: Menu Style and Menu Side, the in-game menu's own)
         seal();

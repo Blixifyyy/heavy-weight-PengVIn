@@ -120,7 +120,7 @@ void saveWatch(int fd) {
             const std::string sub = w.path + "/" + name;
             if (w.level == 2) {
                 if (isVersion(name)) {  // a version committed: the game saved to this slot
-                    pushSaveEvent(false, w.slot);
+                    pushSaveEvent(false, w.slot, true);  // (its rows go into saves.ini at once: the tick stops in the pause menu)
                     watchTree(fd, wd, sub, 3, w.slot);
                 }
             } else if (w.level == 1) {
