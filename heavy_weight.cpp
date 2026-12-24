@@ -611,6 +611,10 @@ const uint8_t kSigSet[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56,
 const uint8_t kSigResolve[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8};
 
 uintptr_t g_base = 0;
+#ifdef PENGVIN_NATIVE
+// Under PengVIn the hooks stay in the game when the session ends (cleanUp): from then on they pass everything through.
+std::atomic<bool> g_pvLive{true};
+#endif
 int g_gameState = 0;  // 0 not checked, 1 ok, -1 not usable
 bool g_fault = false;
 std::string g_why;
@@ -2460,6 +2464,7 @@ uintptr_t passThunk(const void* decide, Swap swap, const uintptr_t* slot) {
 }
 uintptr_t g_attrTo = 0;  // where the thunk goes on to: game+03336210
 int32_t __fastcall attrDecide(uint32_t ch, uint32_t attr, int32_t value, uintptr_t) {
+    if (!g_pvLive.load(std::memory_order_relaxed)) return value;
     try {
         InHook in(g_inAttr);
         if (attr == kFatLevelStat) {
@@ -2888,6 +2893,7 @@ uint8_t g_setOrig[16];
 #ifdef PENGVIN_NATIVE
 // The value the setter is to write (hookSet's choice, without calling on): for passThunk.
 float __fastcall setDecide(uintptr_t store, uint64_t id, float v, uintptr_t ret) {
+    if (!g_pvLive.load(std::memory_order_relaxed)) return v;
     float out = v;
     try {
         InHook in(g_inSet);
@@ -6053,6 +6059,9 @@ DWORD cleanUp() {
     if (!g_running) return 0;
     g_running = false;
     const DWORD t0 = GetTickCount();
+#ifdef PENGVIN_NATIVE
+    g_pvLive.store(false);
+#endif
     cfit::detach();
     liveStopFind();
     unhookSaves();

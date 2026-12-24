@@ -14,6 +14,7 @@
 #include <link.h>
 #include <csignal>
 #include <ucontext.h>
+#include <deque>
 #include <mutex>
 #include "pengvin_mod.h"
 
@@ -310,8 +311,9 @@ struct Item {
     bool saved = false;      // the setting is the user's own, kept between sessions (else it starts from its first value)
     pengvin_config_id_t id = 0;
     bool registered = false;
-    bool echo = false;       // a value we set ourselves is on its way back
-    double echoValue = 0;
+    std::vector<double> echoes;  // values we set ourselves, on their way back (PengVIn reports every set, in order)
+    bool syncDirty = false;      // its value is still to go into PengVIn's setting (flushConfig)
+    double syncValue = 0;
     // What the in-game menu (menu.inc) shows: the row as the addon last made it.
     double value = 0;        // the value now (a toggle 0/1, a list's index)
     double lo = 0, hi = 0, step = 1;
@@ -408,34 +410,38 @@ template <class F> void guarded(F f) {
         hostLog(PENGVIN_LOG_ERROR, "a setting's handler failed");
     }
 }
-bool echoed(Item& it, double v) {  // our own set_* coming back: not the user's
-    const bool same = it.echo && std::fabs(it.echoValue - v) <= 1e-4 * std::max(1.0, std::fabs(v));
-    it.echo = false;
-    return same;
+// Our own set_* coming back: not the user's. PengVIn reports each set once, in the order they were made, so a value is
+// taken off the list of those under way; one that isn't on it is the user's (the Mods page).
+bool echoed(Item& it, double v) {
+    for (size_t i = 0; i < it.echoes.size(); ++i)
+        if (std::fabs(it.echoes[i] - v) <= 1e-4 * std::max(1.0, std::fabs(v))) return it.echoes.erase(it.echoes.begin() + long(i)), true;
+    return false;
+}
+void expectEcho(Item& it, double v) {
+    if (it.echoes.size() >= 32) it.echoes.erase(it.echoes.begin());  // (never reported back: not kept for ever)
+    it.echoes.push_back(v);
+}
+// The user's own change on PengVIn's Mods page: the row's value now, and the addon's handler. False: nothing to tell.
+bool userSet(Item* it, double v) {
+    if (!it || echoed(*it, v)) return false;
+    it->value = v, it->syncDirty = false;  // (what was still to go to PengVIn is older than this)
+    return it->bound && it->fn;
 }
 void cbBool(uintptr_t u, pengvin_config_id_t, bool v) {
     Item* it = item(KeroItem(u));
-    if (it) it->value = (v ? 1 : 0);
-    if (!it || echoed(*it, v ? 1 : 0) || !it->bound || !it->fn) return;
-    guarded([&] { reinterpret_cast<KeroToggleFn>(it->fn)(it->user, v ? 1 : 0); });
+    if (userSet(it, v ? 1 : 0)) guarded([&] { reinterpret_cast<KeroToggleFn>(it->fn)(it->user, v ? 1 : 0); });
 }
 void cbInt(uintptr_t u, pengvin_config_id_t, int64_t v) {
     Item* it = item(KeroItem(u));
-    if (it) it->value = double(v);
-    if (!it || echoed(*it, double(v)) || !it->bound || !it->fn) return;
-    guarded([&] { reinterpret_cast<KeroIntFn>(it->fn)(it->user, int32_t(v)); });
+    if (userSet(it, double(v))) guarded([&] { reinterpret_cast<KeroIntFn>(it->fn)(it->user, int32_t(v)); });
 }
 void cbFloat(uintptr_t u, pengvin_config_id_t, double v) {
     Item* it = item(KeroItem(u));
-    if (it) it->value = double(v);
-    if (!it || echoed(*it, v) || !it->bound || !it->fn) return;
-    guarded([&] { reinterpret_cast<KeroFloatFn>(it->fn)(it->user, float(v)); });
+    if (userSet(it, v)) guarded([&] { reinterpret_cast<KeroFloatFn>(it->fn)(it->user, float(v)); });
 }
 void cbChoice(uintptr_t u, pengvin_config_id_t, uint32_t v) {
     Item* it = item(KeroItem(u));
-    if (it) it->value = double(v);
-    if (!it || echoed(*it, double(v)) || !it->bound || !it->fn) return;
-    guarded([&] { reinterpret_cast<KeroIntFn>(it->fn)(it->user, int32_t(v)); });
+    if (userSet(it, double(v))) guarded([&] { reinterpret_cast<KeroIntFn>(it->fn)(it->user, int32_t(v)); });
 }
 void toast(const std::string& text, uint32_t ms = 4000) {
     if (g_host) g_host->toast(g_host->ctx, view(text), ms);
@@ -506,16 +512,16 @@ void seal() {
             const bool now = c.get_bool(c.ctx, it.id);
             if (it.saved && now != (it.iinit != 0)) cbBool(uintptr_t(i + 1), it.id, now);
             else if (it.saved) it.value = now ? 1 : 0;
-            else if (!it.saved && now != (it.iinit != 0)) it.echo = true, it.echoValue = double(it.iinit != 0), c.set_bool(c.ctx, it.id, it.iinit != 0);
+            else if (!it.saved && now != (it.iinit != 0)) expectEcho(it, double(it.iinit != 0)), c.set_bool(c.ctx, it.id, it.iinit != 0);
         } else if (it.kind == K_INT && !it.saved && c.get_int(c.ctx, it.id) != it.iinit) {
-            it.echo = true, it.echoValue = double(it.iinit), c.set_int(c.ctx, it.id, it.iinit);
+            expectEcho(it, double(it.iinit)), c.set_int(c.ctx, it.id, it.iinit);
         } else if (it.kind == K_FLOAT && !it.saved && std::fabs(c.get_float(c.ctx, it.id) - it.finit) > 1e-6) {
-            it.echo = true, it.echoValue = it.finit, c.set_float(c.ctx, it.id, it.finit);
+            expectEcho(it, it.finit), c.set_float(c.ctx, it.id, it.finit);
         } else if (it.kind == K_LIST && it.saved) {  // (a saved choice: its handler hears the user's own)
             const uint32_t now = c.get_choice(c.ctx, it.id);
             if (int64_t(now) != it.iinit) cbChoice(uintptr_t(i + 1), it.id, now);
         } else if (it.kind == K_LIST && !it.saved && int64_t(c.get_choice(c.ctx, it.id)) != it.iinit) {
-            it.echo = true, it.echoValue = double(it.iinit), c.set_choice(c.ctx, it.id, uint32_t(it.iinit));
+            expectEcho(it, double(it.iinit)), c.set_choice(c.ctx, it.id, uint32_t(it.iinit));
         }
     }
 }
@@ -585,9 +591,18 @@ KeroItem kAddHeader(void*, KeroMenu m, const char* label) {
     Item* it = nullptr;
     return add(m, label, "", K_HEADER, nullptr, nullptr, &it);
 }
-// The value into PengVIn's setting of the row, if it has one; its change coming back is dropped (echo).
+// The value into PengVIn's setting of the row, if it has one: noted, and written by flushConfig a few rows a tick.
+// PengVIn writes the whole settings file at every set, and a character's pages are a hundred rows made at once.
+std::deque<KeroItem> g_sync;
 void toConfig(Item& it, double v) {
     if (!it.registered || !g_sealed) return;
+    it.syncValue = v;
+    if (it.syncDirty) return;
+    it.syncDirty = true;
+    g_sync.push_back(KeroItem(&it - g_items.data()) + 1);
+}
+// One row's value into its setting now; its change coming back is dropped (echoed).
+void writeConfig(Item& it, double v) {
     const pengvin_config_api_t& c = g_host->config;
     double now = 0;
     if (it.kind == K_TOGGLE) now = c.get_bool(c.ctx, it.id) ? 1 : 0;
@@ -595,12 +610,27 @@ void toConfig(Item& it, double v) {
     else if (it.kind == K_FLOAT) now = c.get_float(c.ctx, it.id);
     else if (it.kind == K_LIST) now = double(c.get_choice(c.ctx, it.id));
     else return;
-    if (std::fabs(now - v) <= 1e-6) return;  // (each change is written to disk)
-    it.echo = true, it.echoValue = v;
+    // What PengVIn will hold and report: the value within the setting's own range (a row met for both characters has
+    // the wider of their ranges).
+    if (it.kind == K_INT) v = double(std::min(it.imax, std::max(it.imin, int64_t(std::llround(v)))));
+    else if (it.kind == K_FLOAT) v = std::min(it.fmax, std::max(it.fmin, v));
+    else if (it.kind == K_LIST) v = std::min(double(it.options.empty() ? 0 : it.options.size() - 1), std::max(0.0, std::round(v)));
+    else v = v != 0 ? 1 : 0;
+    if (now == v) return;  // (PengVIn reports nothing then)
+    expectEcho(it, v);
     if (it.kind == K_TOGGLE) c.set_bool(c.ctx, it.id, v != 0);
-    else if (it.kind == K_INT) c.set_int(c.ctx, it.id, int64_t(std::llround(v)));
+    else if (it.kind == K_INT) c.set_int(c.ctx, it.id, int64_t(v));
     else if (it.kind == K_FLOAT) c.set_float(c.ctx, it.id, v);
-    else c.set_choice(c.ctx, it.id, uint32_t(std::max(0.0, v)));
+    else c.set_choice(c.ctx, it.id, uint32_t(v));
+}
+void flushConfig(size_t most) {
+    for (size_t n = 0; n < most && !g_sync.empty();) {
+        Item* it = item(g_sync.front());
+        g_sync.pop_front();
+        if (!it || !it->syncDirty) continue;
+        it->syncDirty = false;
+        if (it->registered) writeConfig(*it, it->syncValue), ++n;
+    }
 }
 template <class T> int32_t setValue(KeroItem i, Kind kind, T v) {
     Item* it = item(i);
@@ -659,8 +689,12 @@ bool copyFile(const std::string& from, const std::string& to) {
 void settleFiles() {
     mkdir(g_dataDir.c_str(), 0755);
     const std::string from = g_modDir + "/settings/";
-    for (const char* f : {"garments.ini", "faces.bin"})
-        if (!exists(g_dataDir + f) && exists(from + f)) copyFile(from + f, g_dataDir + f);
+    if (!exists(g_dataDir + "garments.ini") && exists(from + "garments.ini")) copyFile(from + "garments.ini", g_dataDir + "garments.ini");  // (the user's own from then on)
+    {  // the faces' shapes are the mod's own: a newer version's replace the copy
+        struct stat a{}, b{};
+        const bool have = stat((g_dataDir + "faces.bin").c_str(), &b) == 0;
+        if (stat((from + "faces.bin").c_str(), &a) == 0 && (!have || a.st_size != b.st_size || a.st_mtime > b.st_mtime)) copyFile(from + "faces.bin", g_dataDir + "faces.bin");
+    }
     // the ready-made bodies and muscles: always the mod's own (a newer version brings new ones)
     for (const char* sub : {"defaults", "defaults/muscle"}) {
         mkdir((g_dataDir + sub).c_str(), 0755);
@@ -672,10 +706,19 @@ void settleFiles() {
     }
 }
 
+std::atomic<bool> g_down{false};  // the session ended (onShutdown): the hooks stay in the game, nothing else of ours runs
+// When the tick last ran. It stops while the game is paused or loading: the menu can't move then, so it is neither drawn
+// nor given keys or buttons (kept, they would be lost to the game's own pause menu with nothing to show for it).
+std::atomic<ULONGLONG> g_tickAt{0};
+bool tickRuns() { return GetTickCount64() - g_tickAt.load(std::memory_order_relaxed) < 500; }
+
 #include "menu.inc"
 
 // ---- the mod's callbacks ----
 void onTick(uintptr_t, uint32_t, double dt, bool) {
+    if (g_down) return;
+    g_tickAt.store(GetTickCount64(), std::memory_order_relaxed);
+    guarded([&] { flushConfig(8); });
     guarded([&] { menuInput(); });
     guarded([&] {
         // the body at Max follows the sliders while "Edit Body at Max" is on (Kerosene: while its page was in view)
@@ -689,12 +732,18 @@ void onTick(uintptr_t, uint32_t, double dt, bool) {
     guarded([&] { menuLayout(); });
 }
 void onShutdown(uintptr_t) {
+    if (g_down) return;
+    g_down = true;
+    g_open = false;
     guarded([] { kerosene_addon_shutdown(); });
 }
 }  // namespace hwpv
 
 extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(const pengvin_host_api_t* host, pengvin_mod_callbacks_t* callbacks) {
     using namespace hwpv;
+    static bool entered = false;  // (a session is a process: the menu and the hooks are made once)
+    if (entered) return false;
+    entered = true;
     if (!host || host->abi_version != PENGVIN_MOD_ABI_VERSION || host->size < offsetof(pengvin_host_api_t, actions_ext) || !callbacks ||
         callbacks->size < sizeof(pengvin_mod_callbacks_t))
         return false;

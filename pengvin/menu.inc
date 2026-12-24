@@ -11,6 +11,7 @@
 std::atomic<bool> g_open{false};
 pengvin_action_id_t g_openAction = 0;
 std::atomic<uint8_t> g_openKey{PENGVIN_VK_OEM_PLUS};  // the hotkey's key as PengVIn has it bound now (0: none)
+std::atomic<uint8_t> g_openMods{0};                    // and its modifiers (PENGVIN_MOD_*)
 
 enum Cmd : uint8_t { C_TOGGLE, C_UP, C_DOWN, C_LEFT, C_RIGHT, C_BIG_LEFT, C_BIG_RIGHT, C_ENTER, C_BACK, C_PAGE_UP, C_PAGE_DOWN };
 struct Queued { Cmd cmd; bool pad; };
@@ -185,6 +186,8 @@ void apply(Cmd c) {
     if (!g_open || g_stack.empty()) return;
     Level& at = g_stack.back();
     const std::vector<KeroItem> rows = rowsOf(at.menu);
+    // (a page just opened, or one whose rows changed: the first row that can be chosen, as the layout would have it)
+    if (!rows.empty() && (at.sel < 0 || at.sel >= int(rows.size()) || !selectable(*item(rows[size_t(at.sel)])))) at.sel = std::max(0, nextSelectable(rows, -1, 1));
     const KeroItem h = at.sel >= 0 && at.sel < int(rows.size()) ? rows[size_t(at.sel)] : 0;
     Item* it = item(h);
     switch (c) {
@@ -229,7 +232,7 @@ void menuInput() {
     static uint32_t beat = 0;
     if (beat++ % 60 == 0 && g_openAction && g_host->size >= offsetof(pengvin_host_api_t, gpu_ext) && g_host->actions_ext.get_binding) {
         pengvin_key_chord_t k{};
-        if (g_host->actions_ext.get_binding(g_host->actions_ext.ctx, g_openAction, &k, nullptr)) g_openKey = k.vk;
+        if (g_host->actions_ext.get_binding(g_host->actions_ext.ctx, g_openAction, &k, nullptr)) g_openKey = k.vk, g_openMods = k.modifiers;
     }
     std::vector<Queued> cmds;
     {
@@ -287,7 +290,8 @@ void menuLayout() {
                 v.stageName = kStageName[v.stage];
                 const int game = g_gameLb[me].load(std::memory_order_relaxed);
                 // (not seen yet: the story script's own pounds at the game's High, Lucia 134, Jason about 220)
-                v.lb = int(std::lround(stageWeight(me, v.stage, float(game > 0 ? game : me == LUCIA ? 134 : 220))));
+                // At the game's own levels the weight is the game's, by body type: not shown until the pause menu told it.
+                v.lb = game <= 0 && v.stage <= kVanillaMax ? 0 : int(std::lround(stageWeight(me, v.stage, float(game > 0 ? game : me == LUCIA ? 134 : 220))));
             }
             const int o = 1 - me, os = stageOf(o);
             v.other = std::string(whoName(o)) + ": " + (os < 0 ? "level not known" : kStageName[os]) + (g_others.empty() ? "" : " (here)");
@@ -310,6 +314,7 @@ std::string keyName(uint8_t vk) {
     return b;
 }
 bool onKey(uintptr_t, uint8_t vk, bool down, uint16_t repeats, uint8_t mods) {
+    if (g_down) return false;
     if (vk >= PENGVIN_VK_F1 && vk <= PENGVIN_VK_F12 && down && repeats == 0) {  // which function keys reach the mod at all: once each, in the log
         static std::atomic<uint32_t> seen{0};
         const uint32_t bit = 1u << (vk - PENGVIN_VK_F1);
@@ -320,14 +325,15 @@ bool onKey(uintptr_t, uint8_t vk, bool down, uint16_t repeats, uint8_t mods) {
         }
     }
     // The menu's key arrives here only when PengVIn's hotkey did not take it (it takes it before any mod): then this opens
-    // and closes the menu instead, whatever modifier is held.
-    if (vk == g_openKey.load(std::memory_order_relaxed) && vk != 0) {
+    // and closes the menu instead. With the hotkey's own modifiers only: bound to Ctrl+M, a plain M is the game's.
+    const uint8_t kMods = PENGVIN_MOD_CTRL | PENGVIN_MOD_SHIFT | PENGVIN_MOD_ALT;
+    if (vk == g_openKey.load(std::memory_order_relaxed) && vk != 0 && (mods & kMods) == (g_openMods.load(std::memory_order_relaxed) & kMods)) {
         static std::atomic<bool> told{false};
         if (down && !told.exchange(true)) hostLog(PENGVIN_LOG_INFO, ("keys: the menu's key " + keyName(vk) + " reached the mod without PengVIn's hotkey taking it: the mod opens the menu itself").c_str());
         if (down && repeats == 0) pushCmd(C_TOGGLE, false);
         return true;
     }
-    if (!g_open.load(std::memory_order_relaxed)) return false;
+    if (!g_open.load(std::memory_order_relaxed) || !tickRuns()) return false;
     const bool big = (mods & PENGVIN_MOD_SHIFT) != 0;
     Cmd c;
     switch (vk) {
@@ -345,7 +351,7 @@ bool onKey(uintptr_t, uint8_t vk, bool down, uint16_t repeats, uint8_t mods) {
     if (down) pushCmd(c, false);  // (held keys come again as repeats)
     return true;
 }
-struct PadSeen { uint32_t held = 0, repeating = 0; double repeatAt = 0; };
+struct PadSeen { uint32_t held = 0, repeating = 0, swallow = 0; double repeatAt = 0; bool wasOpen = false; };
 PadSeen g_padSeen[8];
 double nowSeconds() {
     timespec t{};
@@ -353,13 +359,18 @@ double nowSeconds() {
     return double(t.tv_sec) + double(t.tv_nsec) * 1e-9;
 }
 uint32_t onPad(uintptr_t, uint32_t slot, bool connected, pengvin_pad_t* pad) {
-    if (!pad || slot >= 8) return 0;
+    if (!pad || slot >= 8 || g_down) return 0;
     PadSeen& p = g_padSeen[slot];
     const uint32_t b = connected ? pad->buttons : 0;
-    if (!g_open.load(std::memory_order_relaxed)) {  // (what is held as it opens, the hotkey's chord too, is no move)
+    const uint32_t kOurs = PENGVIN_PAD_DPAD_UP | PENGVIN_PAD_DPAD_DOWN | PENGVIN_PAD_DPAD_LEFT | PENGVIN_PAD_DPAD_RIGHT | PENGVIN_PAD_A | PENGVIN_PAD_B | PENGVIN_PAD_LEFT_SHOULDER;
+    if (!g_open.load(std::memory_order_relaxed) || !tickRuns()) {  // (what is held as it opens, the hotkey's chord too, is no move)
+        // The button that closed the menu (B) is still down: kept from the game until it is let go, or it would act there.
+        if (p.wasOpen) p.swallow = b & kOurs, p.wasOpen = false;
+        p.swallow &= b;
         p.held = b, p.repeating = 0;
-        return 0;
+        return p.swallow;
     }
+    p.wasOpen = true;
     const uint32_t pressed = b & ~p.held;
     const bool big = (b & PENGVIN_PAD_LEFT_SHOULDER) != 0;
     const double now = nowSeconds();
@@ -387,7 +398,7 @@ uint32_t onPad(uintptr_t, uint32_t slot, bool connected, pengvin_pad_t* pad) {
     }
     p.held = b;
     // The game keeps the sticks, triggers and the other buttons; the menu's own buttons are kept from it.
-    return PENGVIN_PAD_DPAD_UP | PENGVIN_PAD_DPAD_DOWN | PENGVIN_PAD_DPAD_LEFT | PENGVIN_PAD_DPAD_RIGHT | PENGVIN_PAD_A | PENGVIN_PAD_B | PENGVIN_PAD_LEFT_SHOULDER;
+    return kOurs;
 }
 void onOpenAction(uintptr_t, pengvin_action_id_t) { pushCmd(C_TOGGLE, false); }
 
@@ -519,7 +530,7 @@ void drawCards(const Paint& p, const View& v, const Theme& T) {
             snprintf(b, sizeof b, "Stage %d of %d", v.stage + 1, kStages);
             p.text(x + w * 0.5f, my + 18 * s, 18 * s, b, 12, kDim, 1);
             snprintf(b, sizeof b, "%d lb", v.lb);
-            p.text(x + pad, my + 36 * s, 20 * s, b, 16, kText);
+            if (v.lb > 0) p.text(x + pad, my + 36 * s, 20 * s, b, 16, kText);
             if (!v.other.empty()) p.text(x + w - pad, my + 36 * s, 20 * s, p.fit(v.other, 13, w * 0.6f), 13, kDim, 2);
         } else if (!v.status.empty()) {
             p.text(x + pad, y + 60 * s, 20 * s, p.fit(v.status[0].second, 14, w - 2 * pad), 14, kDim);
@@ -710,7 +721,7 @@ void drawPengvin(const Paint& p, const View& v, const Theme& T) {
                 p.rect(bx + 12 * s + float(i) * (segW + segGap), my, segW, 8 * s, i <= v.stage ? (i <= kVanillaMax ? kGame : kAccent) : kLine, 2);
             char b[64];
             snprintf(b, sizeof b, "%d lb", v.lb);
-            p.text(bx + 12 * s, my + 14 * s, 20 * s, b, 13, kMuted);
+            if (v.lb > 0) p.text(bx + 12 * s, my + 14 * s, 20 * s, b, 13, kMuted);
             snprintf(b, sizeof b, "Stage %d of %d", v.stage + 1, kStages);
             p.text(bx + bw * 0.5f, my + 14 * s, 20 * s, b, 12, kQuiet, 1);
             if (!v.other.empty()) p.text(bx + bw - 12 * s, my + 14 * s, 20 * s, p.fit(v.other, 12, bw * 0.42f), 12, kQuiet, 2);
@@ -799,6 +810,7 @@ void drawPengvin(const Paint& p, const View& v, const Theme& T) {
 }
 
 void onOverlay(uintptr_t, const pengvin_overlay_t* o) {
+    if (g_down || !tickRuns()) return;
     if (!o || o->size < offsetof(pengvin_overlay_t, canvas_create) || !g_open.load(std::memory_order_relaxed)) return;
     View v;
     {
