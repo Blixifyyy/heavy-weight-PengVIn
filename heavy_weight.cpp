@@ -678,7 +678,7 @@ bool gameOk() {
     uint32_t pe = 0, stamp = 0, size = 0;
     if (!g_base || !rd(g_base + 0x3C, pe) || pe < 0x40 || pe > 0x1000 || !rd(g_base + pe + 8, stamp) || !rd(g_base + pe + 0x18 + 0x38, size)) {
         g_why = "game image can't be read";
-    } else if (stamp != kGameBuild || size != kImageSize) {
+    } else if (stamp != kGameBuild || size < kImageSize) {  // (larp-more-better's converted game has its own sections behind the game's)
         g_why = "needs game build 1.0.2.1";
     } else if (!sigOk(kEntityFromId, kSigEntity, sizeof kSigEntity) || !sigOk(kSetParam, kSigSet, sizeof kSigSet) ||
                !sigOk(kResolveRva, kSigResolve, sizeof kSigResolve)) {
@@ -1231,7 +1231,8 @@ void classify(int who) {
 // Under larp / Vodka a save slot is a folder ...\saves\...\SARC000N~<hash>\v<version>\ with blob "0" (the save) and
 // "1" (its header, read for the load menu). Reading blob 0 is a load; creating a file in the folder is a save. Opened without
 // the right to read it, blob 0 is only looked up for its size: Vodka does that to every slot whenever the saves are listed.
-// vodka.exe opens them with kernel32 CreateFileW, so its import of it is pointed here.
+// vodka.exe (larp_runtime.dll where the game is converted) opens them with kernel32 CreateFileW, so its import of it is
+// pointed here; under a layer with neither, that of each of the layer's DLLs.
 using CreateFileWFn = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
 CreateFileWFn g_realCreateFileW = nullptr;
 std::vector<void**> g_patched;
@@ -1308,19 +1309,20 @@ HANDLE WINAPI hookCreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURIT
     InterlockedDecrement(&g_inHook);
     return h;
 }
-bool hookSaves() {
-    if (!g_patched.empty()) return true;  // since the module was loaded
-    if (!g_evLockInit) InitializeCriticalSection(&g_evLock), g_evLockInit = true;
-    const HMODULE exe = GetModuleHandleW(nullptr);
+// The build stamp of a module; ours is the game's (converted, or mapped by the layer as a DLL of its own).
+bool isGameModule(HMODULE m) {
+    auto* b = reinterpret_cast<uint8_t*>(m);
+    return reinterpret_cast<IMAGE_NT_HEADERS64*>(b + reinterpret_cast<IMAGE_DOS_HEADER*>(b)->e_lfanew)->FileHeader.TimeDateStamp == kGameBuild;
+}
+void patchImports(HMODULE m) {
     void* k32 = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "CreateFileW"));
     HMODULE kbm = GetModuleHandleW(L"kernelbase.dll");
     void* kb = kbm ? reinterpret_cast<void*>(GetProcAddress(kbm, "CreateFileW")) : nullptr;
-    if (!exe || !k32) return false;
-    auto* b = reinterpret_cast<uint8_t*>(exe);
-    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(b);
-    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(b + dos->e_lfanew);
+    if (!m || !k32) return;
+    auto* b = reinterpret_cast<uint8_t*>(m);
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(b + reinterpret_cast<IMAGE_DOS_HEADER*>(b)->e_lfanew);
     const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (!dir.VirtualAddress) return false;
+    if (!dir.VirtualAddress) return;
     for (auto* d = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(b + dir.VirtualAddress); d->Name; ++d)
         for (auto* t = reinterpret_cast<void**>(b + d->FirstThunk); *t; ++t) {
             if (*t != k32 && (!kb || *t != kb)) continue;
@@ -1331,12 +1333,57 @@ bool hookSaves() {
             VirtualProtect(t, sizeof(void*), old, &old);
             g_patched.push_back(t);
         }
+}
+std::wstring folderOf(HMODULE m) {  // in lower case, with the last backslash
+    wchar_t p[1024] = {};
+    const DWORD n = GetModuleFileNameW(m, p, 1024);
+    if (!n || n >= 1024) return {};
+    CharLowerW(p);
+    const wchar_t* e = wcsrchr(p, L'\\');
+    return e ? std::wstring(p, size_t(e - p) + 1) : std::wstring();
+}
+// Layers we don't know: the program and every DLL that isn't Windows', the game or a mod (ViceHook reads all the saves for its backups).
+// Only files of a save slot are noted, so the others that open files do no harm. Not when our own folder isn't known.
+void patchUnknownLayer() {
+    HMODULE self = nullptr, mods[1024];
+    DWORD need = 0;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&patchUnknownLayer), &self);
+    const std::wstring ours = folderOf(self);
+    wchar_t win[MAX_PATH] = {};
+    if (ours.empty() || !GetWindowsDirectoryW(win, MAX_PATH) || !K32EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &need)) return;
+    CharLowerW(win);
+    const std::wstring windows = std::wstring(win) + L"\\";
+    for (size_t i = 0; i < std::min<size_t>(need / sizeof(HMODULE), 1024); ++i) {
+        const std::wstring f = folderOf(mods[i]);
+        if (mods[i] == self || f.empty() || f.compare(0, ours.size(), ours) == 0 || f.compare(0, windows.size(), windows) == 0) continue;
+        if (GetModuleHandleW(L"ViceHook.dll") == mods[i] || isGameModule(mods[i])) continue;
+        patchImports(mods[i]);
+    }
+}
+// vodka*.exe, larp*.exe: the layer is all in its program. Of another one that isn't sure, whatever it imports.
+bool larpProgram() {
+    wchar_t p[1024] = {};
+    GetModuleFileNameW(nullptr, p, 1023);
+    const wchar_t* e = wcsrchr(p, L'\\');
+    e = e ? e + 1 : p;
+    return _wcsnicmp(e, L"vodka", 5) == 0 || _wcsnicmp(e, L"larp", 4) == 0;
+}
+const char* g_saveWatch = "";  // who is watched, for the log
+bool hookSaves() {
+    if (!g_patched.empty()) return true;  // since the module was loaded
+    if (!g_evLockInit) InitializeCriticalSection(&g_evLock), g_evLockInit = true;
+    // larp-more-better 0.9+: the game is the main module, and its layer opens the saves from a DLL of its own.
+    const HMODULE runtime = GetModuleHandleW(L"larp_runtime.dll"), exe = GetModuleHandleW(nullptr);
+    if (runtime) patchImports(runtime), g_saveWatch = "larp_runtime.dll";
+    else if (larpProgram() && !isGameModule(exe)) patchImports(exe), g_saveWatch = "the layer's program";
+    if (g_patched.empty()) patchUnknownLayer(), g_saveWatch = "a layer we don't know: all its files";
     return !g_patched.empty();
 }
 void unhookSaves() {
     for (void** t : g_patched) {
         DWORD old = 0;
-        if (VirtualProtect(t, sizeof(void*), PAGE_READWRITE, &old)) {
+        void* now = nullptr;  // (a DLL of an unknown layer may be gone since)
+        if (peek(uintptr_t(t), &now, sizeof now) && now == reinterpret_cast<void*>(&hookCreateFileW) && VirtualProtect(t, sizeof(void*), PAGE_READWRITE, &old)) {
             *t = reinterpret_cast<void*>(g_realCreateFileW);
             VirtualProtect(t, sizeof(void*), old, &old);
         }
@@ -6596,7 +6643,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "%s", WS_ID);
     snprintf(out->name, sizeof out->name, "Heavy Weight");
-    snprintf(out->version, sizeof out->version, "1.3.2");
+    snprintf(out->version, sizeof out->version, "1.3.3");
     return KEROSENE_OK;
 }
 
@@ -6703,9 +6750,9 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     api->register_tick(c, tick, nullptr);
     g_running = true;
     const bool early = !g_patched.empty();
-    if (hookSaves()) logf("save watch: %d import(s) of CreateFileW in the layer hooked%s", int(g_patched.size()), early ? " since the plugin was loaded" : "");
+    if (hookSaves()) logf("save watch: %d import(s) of CreateFileW hooked (%s)%s", int(g_patched.size()), g_saveWatch, early ? " since the plugin was loaded" : "");
     else logf("save watch: CreateFileW import not found: stages are not kept per save");
-    logf("Heavy Weight 1.3.2 started (data: %s)", dir);
+    logf("Heavy Weight 1.3.3 started (data: %s)", dir);
     return KEROSENE_OK;
 }
 
