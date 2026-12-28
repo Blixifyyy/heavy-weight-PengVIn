@@ -386,6 +386,7 @@ std::string prefix(KeroMenu m) {
     if (t == "Heavy Weight Max Fat") return "Max Fat: ";
     if (t == "Heavy Weight Max Muscles") return "Max Muscles: ";
     if (t == "Heavy Weight Min Fat") return "Min Fat: ";
+    if (t == "Heavy Weight Stuffed Belly") return "Stuffed Belly: ";
     if (t == "Load Preset") {  // one for each editor, made in this order: Max Fat, Max Muscles, Min Fat
         int before = 0;
         for (KeroMenu i = 1; i < m; ++i) before += title(i) == t;
@@ -737,9 +738,9 @@ void settleFiles() {
     const std::string from = g_modDir + "/settings/";
     if (!exists(g_dataDir + "garments.ini") && exists(from + "garments.ini")) copyFile(from + "garments.ini", g_dataDir + "garments.ini");  // (the user's own from then on)
     {  // the faces' shapes are the mod's own: a newer version's replace the copy
-        struct stat a{}, b{};
-        const bool have = stat((g_dataDir + "faces.bin").c_str(), &b) == 0;
-        if (stat((from + "faces.bin").c_str(), &a) == 0 && (!have || a.st_size != b.st_size || a.st_mtime > b.st_mtime)) copyFile(from + "faces.bin", g_dataDir + "faces.bin");
+        auto whole = [](const std::string& p) { std::ifstream f(p, std::ios::binary); return std::string(std::istreambuf_iterator<char>(f), {}); };
+        const std::string a = whole(from + "faces.bin");
+        if (!a.empty() && a != whole(g_dataDir + "faces.bin")) copyFile(from + "faces.bin", g_dataDir + "faces.bin");
     }
     // the ready-made bodies and muscles: always the mod's own (a newer version brings new ones)
     for (const char* sub : {"defaults", "defaults/muscle", "defaults/min"}) {
@@ -775,6 +776,8 @@ void onTick(uintptr_t, uint32_t, double dt, bool) {
             if (g_editId[g_editSet]) g_host->config.set_bool(g_host->config.ctx, g_editId[g_editSet], false);
         }
         if (g_tick) g_tick(g_tickUser, dt);
+        // The stuffed belly's rows are of whoever is played, its page open or not (they are on PengVIn's Mods page too).
+        if (g_stuffWho != g_pedWho) g_stuffWho = g_pedWho, fillStuffed();
     });
     guarded([&] { menuLayout(); });
 }

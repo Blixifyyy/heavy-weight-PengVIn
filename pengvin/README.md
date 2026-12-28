@@ -12,6 +12,7 @@ This is the native PengVIn build. It runs on its own and doesn't need Kerosene.
   pause menu.
 - Body editors for the heaviest body, the thinnest body and the muscles, each with presets.
 - Muscle levels 1-11 (below), with the skin detail of the game's strongest bodies.
+- Heavier weights in the gym, one for each muscle level, and a belly that grows with every bite for a while.
 - Belly physics, arms that rest against the hips instead of going through them, and fit settings for each garment.
 - Muscle shows on top of the fat, as the game has it for your level.
 - The Fitness app and the pause menu show the level, and the pause menu shows a weight to match.

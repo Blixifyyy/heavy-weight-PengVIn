@@ -182,6 +182,7 @@ struct HwGuard {
 #define HW_TRY if (HwGuard hwGuard; sigsetjmp(hwGuard.state, 0) == 0)
 #define HW_EXCEPT else
 #define HW_SEP "/"
+#define HW_LOG ".pengvin/logs/heavy-weight.log"
 
 // ---- the PengVIn host ----
 bool hw_pv_detour(uintptr_t target, const uint8_t* expected, size_t n, const void* detour, uintptr_t* trampoline);

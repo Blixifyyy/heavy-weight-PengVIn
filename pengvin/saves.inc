@@ -172,13 +172,13 @@ void unhookSaves() { g_saveStop.store(true); }
 
 // ---- the saves interface (on the title's thread that reads or writes the save) ----
 constexpr const char* kStagesBlob = "stages";
-// "1 <Jason's five numbers> <Lucia's five>", as the rows of saves.ini have them
+// "1 <Jason's six numbers> <Lucia's six>", as the rows of saves.ini have them
 bool stagesOf(const char* text, SavedStages& out) {
     int n = 0, ver = 0;
     int* a = out.v[0];
     int* b = out.v[1];
-    n = sscanf(text, "%d %d %d %d %d %d %d %d %d %d %d", &ver, a, a + 1, a + 2, a + 3, a + 4, b, b + 1, b + 2, b + 3, b + 4);
-    out.told = n == 11 && ver == 1 ? 1 : 0;
+    n = sscanf(text, "%d %d %d %d %d %d %d %d %d %d %d %d %d", &ver, a, a + 1, a + 2, a + 3, a + 4, a + 5, b, b + 1, b + 2, b + 3, b + 4, b + 5);
+    out.told = n == 13 && ver == 1 ? 1 : 0;
     return out.told == 1;
 }
 std::string stagesNow() {  // what the last tick left; "" when it can't be said (a load under way)
@@ -186,7 +186,7 @@ std::string stagesNow() {  // what the last tick left; "" when it can't be said 
     EnterCriticalSection(&g_evLock);
     if (g_last.ok) {
         const int *x = g_last.v[0], *y = g_last.v[1];
-        snprintf(b, sizeof b, "1 %d %d %d %d %d %d %d %d %d %d", x[0], x[1], x[2], x[3], x[4], y[0], y[1], y[2], y[3], y[4]);
+        snprintf(b, sizeof b, "1 %d %d %d %d %d %d %d %d %d %d %d %d", x[0], x[1], x[2], x[3], x[4], x[5], y[0], y[1], y[2], y[3], y[4], y[5]);
     }
     LeaveCriticalSection(&g_evLock);
     return b;
