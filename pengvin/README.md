@@ -4,7 +4,7 @@ Heavy Weight makes the range of bodies in the game wider, for Lucia and Jason. T
 there are 18, ten above the game's heaviest and four below its thinnest. The game stops at strength level 4, or 5 for
 Lucia; here Jason goes up to 10 and Lucia to 11. You get there by playing: eat, train and sleep.
 
-This is the native PengVIn build. It runs on its own and doesn't need Kerosene.
+This is a port of sweetbellly's Heavy Weight, made for PengVIn.
 
 ## What it does
 
@@ -72,10 +72,9 @@ You need PengVIn with mod ABI 1.4 or newer and game build 1.0.2.1.
 
 ## Build
 
-You need g++ (GCC 9 or newer). Clone Kerosene beside this folder for its headers, then run `build.sh`:
+You need g++ (GCC 9 or newer). Run `build.sh` in the repository; if it misses headers, it says where to get them:
 
 ```
-git clone https://github.com/ACDevkit/Kerosene ../Kerosene
 ./build.sh
 ```
 

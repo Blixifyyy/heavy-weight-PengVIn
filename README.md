@@ -19,7 +19,8 @@ Heavy Weight makes the range of bodies in the game wider, for Lucia and Jason:
 You get there by playing, as with the game's own levels: eat, train and sleep.
 
 This is a native mod for [PengVIn](https://app.radicle.at/nodes/seed.radicle.at/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b),
-with its own menu in the game. It runs on its own: no Kerosene or other loader needed.
+with its own menu in the game. It is a port of [sweetbellly](https://github.com/sweetbellly)'s Heavy Weight, for GTA VI build
+1.0.2.1, story mode, offline only.
 
 <p align="center">
   <img src="screenshots/lucia-levels-apple.jpg" width="49.4%" alt="Lucia at five fat levels, from Min to Max, each at muscle level 1, 5 and 11">
@@ -137,6 +138,11 @@ exercises with a weight to pick, in pounds or kilograms, whichever the game is s
 - The Fitness app, the workout popup and the pause menu show the levels, and the pause menu a weight to match.
 - Levels are kept for each save.
 
+## You need
+
+- PengVIn with mod ABI 1.4 or newer. With 0.3.1 or newer, levels are kept in the save itself.
+- Game build 1.0.2.1.
+
 ## Install
 
 1. Download the zip from the latest [release](https://github.com/Blixifyyy/heavy-weight-PengVIn/releases/latest),
@@ -145,9 +151,15 @@ exercises with a weight to pick, in pounds or kilograms, whichever the game is s
 3. Unzip it and copy the `heavy-weight` folder into your PengVIn mods folder, the one chosen on the Launcher's Mods page.
 4. Switch Heavy Weight on there. It takes effect the next time you start the game.
 
-You need PengVIn with mod ABI 1.4 or newer, running game build 1.0.2.1.
+### Updating
 
-Don't use another body shape editor on Jason and Lucia at the same time: both want to shape the same body.
+Close the game and copy the new zip's `heavy-weight` folder over the old one.
+
+- Your settings, your own bodies in `presets` and your clothes sizes in `garments.ini` stay. A new version's clothes sizes
+  don't replace yours: to get them, delete `garments.ini` from `.pengvin/data/heavy-weight/` in your mods folder.
+- The ready-made bodies in `defaults` are replaced. Give a body of your own there a name of its own.
+- Saves from older versions keep their levels. Don't go back to an older version with saves made in this one: it doesn't
+  know the new levels and shows other ones.
 
 ## The menu
 
@@ -188,8 +200,8 @@ in the menu in the game only, where you can see what it does.
 - **Thinnest Body:** the body at Min, the thinnest, with its face and weight. Low 3 to Low 1 grow evenly towards it.
 - **Biggest Muscles:** the muscles at the top level, on top of whatever fat they have. **Replace Fat** sets how much of
   the fat body the muscles take away, **Weight Added** what they add in the pause menu, and **Skin Detail Texture** which
-  of the game's skin detail maps each level gets.
-- **Full Belly:** the belly when it is full, on top of whatever body there is, and **Hours To Digest**. **Fill Up**
+  of the game's skin detail maps each level gets, on its own and with fat.
+- **Full Belly:** the belly when it is full (Belly Fat, Belly Roundness, Love Handles), on top of whatever body there is, and **Hours To Digest**. **Fill Up**
   and **Empty** are there to try it without eating.
 
 While one of their pages is open, the character has that body, so you see every change at once. The weight at the top of
@@ -204,19 +216,20 @@ Changes** takes back everything since you opened the page. The presets:
 
 Default Vanilla, in each of them, adds nothing to the game's own body.
 
-Lucia with **Apple** is at the top of this page. The same levels with **Realistic Apple** (the same belly with slimmer hips
-and legs) and **Pear** (more of it on the hips and legs):
+Lucia with **Apple** is at the top of this page. The same levels with two of the others:
 
-<p align="center">
-  <img src="screenshots/lucia-levels-realistic-apple.jpg" width="49.4%" alt="Lucia at five fat levels with the Realistic Apple preset">
-  <img src="screenshots/lucia-levels.jpg" width="49.4%" alt="Lucia at five fat levels with the Pear preset">
-</p>
+| Realistic Apple | Pear |
+|:---:|:---:|
+| The same belly with slimmer hips and legs | More of it on the hips and legs |
+| <img src="screenshots/lucia-levels-realistic-apple.jpg" alt="Lucia at five fat levels, each at muscle level 1, 5 and 11, with the Realistic Apple preset"> | <img src="screenshots/lucia-levels.jpg" alt="Lucia at five fat levels, each at muscle level 1, 5 and 11, with the Pear preset"> |
 
 **Change Level** goes through every fat and muscle level, the game's own included, and can show any of them without
 saving it.
 
-Saves from older versions keep their levels. Don't go back to an older version with saves made in this one: it doesn't
-know the new levels and shows other ones.
+## Good to know
+
+- Don't use another body shape editor on Jason and Lucia at the same time: both want to shape the same body.
+- Turn off anything that locks a character's strength. It holds the game's own level, so the mod's muscle levels can't move.
 
 ## Make it yours
 
@@ -247,6 +260,9 @@ Max for everything above Medium 3.
   the mod"). The = key is also PengVIn's next radio track; while it opens the menu, it doesn't skip tracks.
 - **Arms go through the hips:** Arms Stay Outside the Hips works from Chubby 1 on, with Clothes and Arms Fit on, and needs an arm gap in the
   body at Max (Heaviest Body > Face, Pose, Physics and Weight; -11 means never pushed).
+- **Nights and workouts don't add levels:** the mod finds each character's fitness record a few seconds after a save is
+  loaded. If it can't, the log's "Game Record" lines tell where it looked, and **Details and Testing > Game's Own Record**
+  says "not found".
 - **Anything else:** send `.pengvin/logs/heavy-weight.log` from your mods folder, and say which PengVIn version you use.
 
 ## How it works
@@ -293,7 +309,7 @@ shared head mesh. Three soft shapes were modelled on Lucia's and Jason's heads, 
 **cheeks**, **jowls** along the jaw, and a **double chin** that also hangs a little. They keep away from the mouth, so
 speech still looks right. A level adds so much percent of each to the offsets in memory, and the changed face is sent to
 the GPU through the game's own memory writeback, which PengVIn watches. `faces.bin` holds only those three shapes; the
-original faces are read from your own game.
+original faces are read from your own game, and come back when the mod is switched off in its menu.
 
 ### Belly physics
 
@@ -314,21 +330,22 @@ least angle besides.
 
 ## Build
 
-You need g++ (GCC 9 or newer). The build needs Kerosene's sources beside this folder for their headers:
+You need g++ (GCC 9 or newer). Then run:
 
 ```
-git clone https://github.com/ACDevkit/Kerosene ../Kerosene
 ./build.sh
 ```
+
+It also needs some headers from another project. If they aren't there, it says where to get them.
 
 The mod's folder is written to `build/pengvin/heavy-weight/`. More on the PengVIn side, such as the Mods page text, is in
 [pengvin/README.md](pengvin/README.md).
 
 ## Credits
 
-Built on the work of **KLVS and Z-ROX** (the body controls) and of **Modmee** (the Modmee Character Editor), by way of
-Kerosene's Body Shape, and on that of the Kerosene contributors, NaVAWU, letilav0 and 0x000NULL. The full list is in
-[CREDITS.txt](CREDITS.txt).
+The mod is by **[sweetbellly](https://github.com/sweetbellly)**; this is its PengVIn port. It is built on the work of **KLVS and
+Z-ROX** (the body controls), **Modmee** (the Modmee Character Editor), ACDevkit, NaVAWU, letilav0 and 0x000NULL. What each of
+them made is in [CREDITS.txt](CREDITS.txt).
 
 ## License
 
