@@ -25,7 +25,7 @@ PengVIn > Mods, in Heavy Weight's section.
 
 The menu opens at the left edge of the screen and the game keeps running behind it, so you see the body change as you
 move a slider. The top always shows who is shaped, their fat level on a meter from Min to Max, their weight and the other
-character's level. While an Edit Max Fat page is open it shows the body at Max, so the Weight slider moves the number live.
+character's level. While a Heaviest Body page is open it shows the body at Max, so the Weight slider moves the number live.
 
 | Keyboard | Controller | Does |
 | --- | --- | --- |
@@ -38,15 +38,16 @@ character's level. While an Edit Max Fat page is open it shows the body at Max, 
 
 The sticks and the other buttons still reach the game, so you can walk and turn the camera while the menu is open.
 
-- **Edit Max Fat**, **Edit Min Fat** and **Edit Max Muscles:** shape the heaviest body, the thinnest body and the muscles
-  at the top level. While
-  one of their pages is open, the character you play shows that body. Your changes are saved when you leave the page.
-- **Clothes Now Worn:** a size for each garment you have on, remembered for that garment.
-- **Tools:** add or take a fat or muscle level by hand, preview any of them, and reload the settings files. **Menu Style** changes
-  how this menu looks (PengVIn, Heavy Weight, Classic, Compact, Glass or Bold) and **Menu Side** puts it on the left or right.
+- **Change Level:** gain or lose a fat or muscle level now, or just try one on without saving anything.
+- **Shape the Body:** the editors for the heaviest body, the thinnest body, the biggest muscles and the full belly. While one
+  of their pages is open, the character you play shows that body. Your changes are saved when you leave the page.
+- **Fit the Clothes:** fix what pokes through or puffs out on the clothes you have on, remembered for each garment.
+- **Options:** switch the mod or parts of it on and off. **Menu Style** picks how the menu looks (PengVIn, Heavy Weight,
+  Classic, Compact, Glass or Bold) and **Menu Side** puts it on the left or right.
+- **Details and Testing:** what the mod knows now, the game's own levels, and **Write Status to Log** for a bug report.
 
-The same settings are also under Pause > Settings > PengVIn > Mods > Heavy Weight. There, **Edit Max Fat**, **Edit Min Fat**
-and **Edit Max Muscles** stand in for having an editor's page open, and **Show Status** shows the status lines as a message.
+The switches in Options are also under Pause > Settings > PengVIn > Mods > Heavy Weight, with the menu's keys. Everything else is
+in the menu in the game only, where you can see what it does.
 
 ## Install
 

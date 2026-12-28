@@ -6,9 +6,8 @@
 //     with an armed guard, from the CPU, at an instruction in this library, the C / C++ runtimes or the game, and not a
 //     write fault PengVIn may be watching for (as Kerosene's PengVIn port does it);
 //   - ViceHook's nativeInit / nativePush64 / nativeCall and getGameBase, on host->natives and host->title_base;
-//   - Kerosene's menu, on PengVIn's typed mod settings (Pause > Settings > PengVIn > Mods): toggles, numbers, lists and
-//     buttons become settings, registered once when the mod starts (PengVIn allows no more later); pages that Kerosene
-//     filled anew (the sliders of whoever is played) find the same setting again by their page and label;
+//   - Kerosene's menu, drawn in the game (menu.inc); the options kept between sessions are PengVIn's mod settings too
+//     (its launcher, and Pause > Settings > PengVIn > Mods), registered once when the mod starts;
 //   - the mod's entry, tick and shutdown.
 #include <dlfcn.h>
 #include <link.h>
@@ -318,8 +317,9 @@ void onSaveWrite(uintptr_t, pengvin_utf8_t container, const pengvin_save_blobs_t
     try {
         int slot = -1;
         if (!storySave(container, blobs, slot)) return;
-        const std::string now = stagesNow();
-        if (!now.empty()) blobs->write(blobs->ctx, lit(kStagesBlob), reinterpret_cast<const uint8_t*>(now.data()), now.size());
+        const std::string now = stagesNow(slot);
+        if (now.empty()) blobs->erase(blobs->ctx, lit(kStagesBlob));  // (left, the overwritten save's would stay)
+        else blobs->write(blobs->ctx, lit(kStagesBlob), reinterpret_cast<const uint8_t*>(now.data()), now.size());
         pushSaveEvent(false, slot, true);
     } catch (...) {
     }
@@ -346,6 +346,8 @@ struct Item {
     Kind kind;
     KeroMenu menu;
     std::string label, desc;
+    std::string show;        // the label shown, where ours is plainer than the addon's
+    KeroItem needs = 0;      // shown only while this switch is on
     int64_t imin = 0, imax = 0, istep = 1, iinit = 0;
     double fmin = 0, fmax = 0, fstep = 0, finit = 0;
     std::vector<std::string> options;
@@ -371,9 +373,7 @@ std::vector<std::vector<KeroItem>> g_order;  // each page's rows as the addon fi
 bool g_sealed = false;              // PengVIn takes no more settings
 KeroTickFn g_tick = nullptr;
 void* g_tickUser = nullptr;
-bool g_editOn = false;              // "Edit Max Fat", "Edit Max Muscles" or "Edit Min Fat" (PengVIn has no page open to tell)
-int g_editSet = 0;                  // which of them: FAT, MUSCLE, LEAN
-pengvin_config_id_t g_editId[3] = {0, 0, 0};
+
 
 Item* item(KeroItem i) { return i >= 1 && i <= g_items.size() ? &g_items[i - 1] : nullptr; }
 std::string title(KeroMenu m) { return m >= 1 && m <= g_menus.size() ? g_menus[m - 1] : std::string(); }
@@ -477,26 +477,13 @@ void cbBool(uintptr_t u, pengvin_config_id_t, bool v) {
     Item* it = item(KeroItem(u));
     if (userSet(it, v ? 1 : 0)) guarded([&] { reinterpret_cast<KeroToggleFn>(it->fn)(it->user, v ? 1 : 0); });
 }
-void cbInt(uintptr_t u, pengvin_config_id_t, int64_t v) {
-    Item* it = item(KeroItem(u));
-    if (userSet(it, double(v))) guarded([&] { reinterpret_cast<KeroIntFn>(it->fn)(it->user, int32_t(v)); });
-}
-void cbFloat(uintptr_t u, pengvin_config_id_t, double v) {
-    Item* it = item(KeroItem(u));
-    if (userSet(it, v)) guarded([&] { reinterpret_cast<KeroFloatFn>(it->fn)(it->user, float(v)); });
-}
 void cbChoice(uintptr_t u, pengvin_config_id_t, uint32_t v) {
     Item* it = item(KeroItem(u));
     if (userSet(it, double(v))) guarded([&] { reinterpret_cast<KeroIntFn>(it->fn)(it->user, int32_t(v)); });
 }
+std::string plain(std::string t);  // (menu.inc)
 void toast(const std::string& text, uint32_t ms = 4000) {
     if (g_host) g_host->toast(g_host->ctx, view(text), ms);
-}
-void cbButton(uintptr_t u, pengvin_config_id_t) {
-    Item* it = item(KeroItem(u));
-    if (!it) return;
-    if (!it->bound || !it->fn) return toast("Heavy Weight: \"" + it->label + "\" isn't there for the character you play now");
-    guarded([&] { reinterpret_cast<KeroActionFn>(it->fn)(it->user); });
 }
 // What Kerosene's info rows of the main page show, one line each.
 std::string status() {
@@ -509,66 +496,40 @@ std::string status() {
     }
     return out;
 }
-void cbStatus(uintptr_t, pengvin_config_id_t) {
-    const std::string s = status();
-    hostLog(PENGVIN_LOG_INFO, ("status:\n" + s).c_str());
-    std::string line;
-    for (char c : s) line += c == '\n' ? std::string("; ") : std::string(1, c);
-    toast("Heavy Weight: " + line, 9000);
-}
-void cbEdit(uintptr_t set, pengvin_config_id_t, bool v) {  // (one of them at a time)
-    const int s = set < 3 ? int(set) : 0;
-    if (v) {
-        g_editOn = true, g_editSet = s;
-        for (int o = 0; o < 3; ++o)
-            if (o != s && g_editId[o] && g_sealed) g_host->config.set_bool(g_host->config.ctx, g_editId[o], false);
-    } else if (g_editSet == s) {
-        g_editOn = false;
-    }
+void writeStatus(void*) {
+    hostLog(PENGVIN_LOG_INFO, ("status:\n" + status()).c_str());
+    toast("Heavy Weight: written to .pengvin/logs/heavy-weight.log");
 }
 
-// Every row there is, as one of PengVIn's settings; once, at the start.
+// The options that are kept between sessions, as PengVIn's settings; once, at the start. The rest (a body's sliders, buttons,
+// previews) needs the game running to mean anything and is in the menu in the game alone.
 void seal() {
     const pengvin_config_api_t& c = g_host->config;
     for (size_t i = 0; i < g_items.size(); ++i) {
         Item& it = g_items[i];
+        if (!it.saved) continue;
         const uintptr_t u = uintptr_t(i + 1);
-        const std::string key = keyOf(it), label = prefix(it.menu) + it.label;
-        switch (it.kind) {
-        case K_TOGGLE: it.id = c.register_bool(c.ctx, view(key), view(label), view(it.desc), it.iinit != 0, cbBool, u); break;
-        case K_INT: it.id = c.register_int(c.ctx, view(key), view(label), view(it.desc), it.iinit, it.imin, it.imax, std::max<int64_t>(1, it.istep), cbInt, u); break;
-        case K_FLOAT: it.id = c.register_float(c.ctx, view(key), view(label), view(it.desc), it.finit, it.fmin, it.fmax, it.fstep > 0 ? it.fstep : 0.01, cbFloat, u); break;
-        case K_LIST: {
+        const std::string key = keyOf(it), label = it.show.empty() ? it.label : it.show;
+        if (it.kind == K_TOGGLE) {
+            it.id = c.register_bool(c.ctx, view(key), view(label), view(it.desc), it.iinit != 0, cbBool, u);
+        } else if (it.kind == K_LIST) {
             std::vector<pengvin_utf8_t> o;
             for (const std::string& s : it.options) o.push_back(view(s));
             it.id = c.register_choice(c.ctx, view(key), view(label), view(it.desc), o.data(), o.size(), uint32_t(std::max<int64_t>(0, it.iinit)), cbChoice, u);
-            break;
-        }
-        case K_ACTION: it.id = c.register_button(c.ctx, view(key), view(label), view(it.desc), cbButton, u); break;
-        default: continue;
+        } else {
+            continue;
         }
         it.registered = it.id != 0;
         if (!it.registered) hostLog(PENGVIN_LOG_WARN, ("menu: PengVIn refused the setting " + key).c_str());
     }
     g_sealed = true;
-    // The user's own settings come back (Kerosene's saved rows); every other row starts from its first value.
-    for (size_t i = 0; i < g_items.size(); ++i) {
+    for (size_t i = 0; i < g_items.size(); ++i) {  // the user's own come back, and their handlers hear of them
         Item& it = g_items[i];
         if (!it.registered) continue;
         if (it.kind == K_TOGGLE) {
-            const bool now = c.get_bool(c.ctx, it.id);
-            if (it.saved && now != (it.iinit != 0)) cbBool(uintptr_t(i + 1), it.id, now);
-            else if (it.saved) it.value = now ? 1 : 0;
-            else if (!it.saved && now != (it.iinit != 0)) expectEcho(it, double(it.iinit != 0)), c.set_bool(c.ctx, it.id, it.iinit != 0);
-        } else if (it.kind == K_INT && !it.saved && c.get_int(c.ctx, it.id) != it.iinit) {
-            expectEcho(it, double(it.iinit)), c.set_int(c.ctx, it.id, it.iinit);
-        } else if (it.kind == K_FLOAT && !it.saved && std::fabs(c.get_float(c.ctx, it.id) - it.finit) > 1e-6) {
-            expectEcho(it, it.finit), c.set_float(c.ctx, it.id, it.finit);
-        } else if (it.kind == K_LIST && it.saved) {  // (a saved choice: its handler hears the user's own)
-            const uint32_t now = c.get_choice(c.ctx, it.id);
-            if (int64_t(now) != it.iinit) cbChoice(uintptr_t(i + 1), it.id, now);
-        } else if (it.kind == K_LIST && !it.saved && int64_t(c.get_choice(c.ctx, it.id)) != it.iinit) {
-            expectEcho(it, double(it.iinit)), c.set_choice(c.ctx, it.id, uint32_t(it.iinit));
+            if (const bool now = c.get_bool(c.ctx, it.id); now != (it.iinit != 0)) cbBool(uintptr_t(i + 1), it.id, now);
+        } else if (const uint32_t now = c.get_choice(c.ctx, it.id); int64_t(now) != it.iinit) {
+            cbChoice(uintptr_t(i + 1), it.id, now);
         }
     }
 }
@@ -704,7 +665,7 @@ int32_t kMenuClear(void*, KeroMenu m) {  // the page is filled again next: until
     if (m >= 1 && m <= g_order.size()) g_order[m - 1].clear();
     return KEROSENE_OK;
 }
-void kNotify(void*, const char* text) { toast(text ? text : ""); }
+void kNotify(void*, const char* text) { toast(plain(text ? text : "")); }
 void kLog(void*, int32_t level, const char* text) {
     hostLog(level == KEROSENE_LOG_ERROR ? PENGVIN_LOG_ERROR : level == KEROSENE_LOG_WARNING ? PENGVIN_LOG_WARN : PENGVIN_LOG_INFO, text);
 }
@@ -768,16 +729,7 @@ void onTick(uintptr_t, uint32_t, double dt, bool) {
     guarded([&] { flushConfig(8); });
     guarded([&] { menuInput(); });
     guarded([&] {
-        // the body at Max follows the sliders while "Edit Body at Max" is on (Kerosene: while its page was in view)
-        // An editor's page open in the in-game menu goes first (it beats for its own set).
-        if (g_editOn && !editorPageOpen() && !editBeat(g_editSet) && g_pagesWho != -2) {
-            toast(g_pagesWho < 0 ? "Heavy Weight: play as Jason or Lucia to change the body at Max" : "Heavy Weight: no body at Max (the defaults folder is missing)");
-            g_editOn = false;
-            if (g_editId[g_editSet]) g_host->config.set_bool(g_host->config.ctx, g_editId[g_editSet], false);
-        }
         if (g_tick) g_tick(g_tickUser, dt);
-        // The stuffed belly's rows are of whoever is played, its page open or not (they are on PengVIn's Mods page too).
-        if (g_stuffWho != g_pedWho) g_stuffWho = g_pedWho, fillStuffed();
     });
     guarded([&] { menuLayout(); });
 }
@@ -838,25 +790,6 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(const p
         g_kapi.get_data_dir = kDataDir;
         g_kapi.get_state = kState;
 
-        const pengvin_config_api_t& c = host->config;
-        if (c.register_button(c.ctx, view(std::string("show_status")), view(std::string("Show Status")),
-                              view(std::string("Who is shaped, the stage, the game's own level, the save slot and the clothes fit now (a message, and the log).")), cbStatus, 0) == 0)
-            hostLog(PENGVIN_LOG_WARN, "menu: the status button was refused");
-        g_editId[0] = c.register_bool(c.ctx, view(std::string("edit_body_at_max")), view(std::string("Edit Max Fat")),
-                                      view(std::string("While on, the character you play has the body at Max fat, whatever the stage, and the Max Fat settings below change it. "
-                                                       "It is saved when you switch this off.")),
-                                      false, cbEdit, 0);
-        g_editId[1] = c.register_bool(c.ctx, view(std::string("edit_muscles_at_max")), view(std::string("Edit Max Muscles")),
-                                      view(std::string("While on, the character you play has the muscles at Max, on the fat it has, and the Max Muscles settings below change them. "
-                                                       "They are saved when you switch this off.")),
-                                      false, cbEdit, 1);
-        g_editId[2] = c.register_bool(c.ctx, view(std::string("edit_body_at_min")), view(std::string("Edit Min Fat")),
-                                      view(std::string("While on, the character you play has the body at Min, the thinnest, whatever the stage, and the Min Fat settings below change it. "
-                                                       "It is saved when you switch this off.")),
-                                      false, cbEdit, 2);
-        for (pengvin_config_id_t id : g_editId)
-            if (id) c.set_bool(c.ctx, id, false);  // (each session starts with them off)
-
         // The menu in the game: "=" (the function keys didn't reach the mod for some players), or RB + d-pad right.
         pengvin_action_desc_t a{};
         a.size = sizeof a;
@@ -871,11 +804,8 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(const p
         if (!g_openAction) hostLog(PENGVIN_LOG_WARN, "menu: PengVIn refused the hotkey that opens the menu");
 
         if (kerosene_addon_init(&g_kapi) != KEROSENE_OK) return hostLog(PENGVIN_LOG_ERROR, "the addon did not start"), false;
-        // The pages of Body Shapes are Jason's or Lucia's: both are made now, as PengVIn takes settings only at the start.
-        for (int who : {int(JASON), int(LUCIA), -1})
-            for (int set : {int(FAT), int(MUSCLE), int(LEAN)}) makeParts(who, set);
-        g_pagesWho = -2;
         addLookRows();  // (Tools: Menu Style and Menu Side, the in-game menu's own)
+        arrangePages();
         seal();
         callbacks->user = 0;
         callbacks->tick = onTick;

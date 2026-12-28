@@ -181,10 +181,14 @@ bool stagesOf(const char* text, SavedStages& out) {
     out.told = n == 13 && ver == 1 ? 1 : 0;
     return out.told == 1;
 }
-std::string stagesNow() {  // what the last tick left; "" when it can't be said (a load under way)
+// What a save of this slot goes with: what the last tick left. "" when it can't be said: another slot's load is under way (this
+// slot's own read is one for the writing).
+std::string stagesNow(int slot) {
     char b[200] = "";
     EnterCriticalSection(&g_evLock);
-    if (g_last.ok) {
+    bool sure = g_last.ok || g_last.only == slot;
+    for (const SaveEvent& e : g_events) sure = sure && (!e.load || e.slot == slot);
+    if (sure) {
         const int *x = g_last.v[0], *y = g_last.v[1];
         snprintf(b, sizeof b, "1 %d %d %d %d %d %d %d %d %d %d %d %d", x[0], x[1], x[2], x[3], x[4], x[5], y[0], y[1], y[2], y[3], y[4], y[5]);
     }

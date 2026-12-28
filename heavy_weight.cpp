@@ -389,7 +389,7 @@ std::string bodyText(int who, const Vals& v, int set = 0) {
     const bool mus = set == MUSCLE;
     std::string t = std::string(mus ? "# Heavy Weight: the added muscles of " : "# Heavy Weight: the body of ") + whoName(who) + (set == LEAN ? " at Min" : " at Max") + ". Written by " +
                     (mus ? "Edit Max Muscles" : set == LEAN ? "Edit Min Fat" : "Edit Max Fat") + " in the addon's menu.\r\n"
-                    "# After a change by hand: Tools > Reload Settings Files.\r\n";
+                    "# After a change by hand: Reload Settings Files in the menu.\r\n";
     auto row = [&](const std::string& key) {
         auto it = v.find(key);
         if (it == v.end()) return;
@@ -1255,7 +1255,7 @@ std::vector<SaveEvent> g_events;
 // The ticks stop in the pause menu, so a save made there and the game quit from the same menu was never heard of: its slot
 // kept the stages of the save before it. So the hook itself adds the slot's rows to saves.ini (the last row of a slot
 // counts), from what the last tick left here. The next tick, if one comes, writes the whole file anyway. Under g_evLock.
-struct LastStages { bool ok = false; std::string file; int v[2][6] = {}; } g_last;
+struct LastStages { bool ok = false; int only = -1; std::string file; int v[2][6] = {}; } g_last;  // only: the one slot whose read is still undecided
 int g_hookSlot = -1;
 ULONGLONG g_hookSlotT = 0;
 void addSlotRows(int slot) {
@@ -1496,6 +1496,9 @@ void leaveStages() {
     if (!g_evLockInit) return;
     EnterCriticalSection(&g_evLock);
     g_last.ok = g_firstPedSeen && g_candidate < 0 && g_burst.empty();
+    std::set<int> open = g_burst;
+    if (g_candidate >= 0) open.insert(g_candidate);
+    g_last.only = g_firstPedSeen && open.size() == 1 ? *open.begin() : -1;
     if (g_last.file.empty()) g_last.file = g_dir + "saves.ini";
     for (int w = 0; w < 2; ++w) {
         const int v[6] = {g_st[w].vanilla, g_st[w].extra, g_st[w].mus, g_muscleKnown[w] ? g_st[w].muscle : -1, g_st[w].phase, fullOf(w)};
@@ -5363,7 +5366,7 @@ void saveFits() {
     std::ofstream f(g_dir + "garments.ini", std::ios::trunc);
     if (!f) return;
     f << "# Heavy Weight: clothes per garment, percent. size, belly: larger than the body. under, chest, butt, arms: the skin\n"
-         "# smaller below it. hips: the garment smaller there. love: less of the shape's love handles while worn. Delete a line for the default. While the game runs: Tools > Reload Settings Files after a change.\n";
+         "# smaller below it. hips: the garment smaller there. love: less of the shape's love handles while worn. Delete a line for the default. While the game runs: Reload Settings Files in the menu after a change.\n";
     char b[64];
     for (auto& g : g_fits) {
         if (g.second.size >= 0) snprintf(b, sizeof b, "%g", double(g.second.size)), f << "size." << g.first << "=" << b << "\n";

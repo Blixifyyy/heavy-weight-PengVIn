@@ -115,7 +115,8 @@ exercises with a weight to pick, in pounds or kilograms, whichever the game is s
   themselves are the game's and don't change.
 - It goes back with the game's time, in 8 hours from full to empty. Sleeping and waiting count.
 - It comes on top of any fat and muscle level, and is kept for each save.
-- **Edit Stuffed Belly** has its shape for each character and the hours to digest. **Stuffed Belly** in the menu switches it off.
+- **Shape the Body > Full Belly** has its shape for each character and the hours to digest. **Options > Belly Grows When
+  Eating** switches it off.
 
 ## Lucia's training mission, Making Gainz
 
@@ -123,7 +124,7 @@ exercises with a weight to pick, in pounds or kilograms, whichever the game is s
   loses it, from below she gains it, in up to four steps, the last one at the end.
 - **Muscles:** she gains three levels on the way: Level 2 ends at 5, 3 at 6, 4 at 7 and so on up to 11. From Level 1 it's
   the game's own way, to 5.
-- **After it** the story locks her weight for a while. **Unlock Weight Gain After Making Gainz** decides what happens:
+- **After it** the story locks her weight for a while. **Options > Weight Changes After Making Gainz** decides what happens:
   - On (default): her muscle is set to the game's Max instead of Enhanced, so she can gain and lose fat. Her muscle level
     stays the same.
   - Off (closer to the game): her muscle stays on Enhanced and her weight can't change. She stays at Low 4. Switching it
@@ -168,25 +169,27 @@ level.
 
 The sticks and the other buttons still reach the game, so you can walk and turn the camera while the menu is open.
 
-- **First page:** switch the mod, the level names, Stuffed Belly, Clothes Fit, Belly Physics and Arms Avoid Hips on or off.
-- **Edit Max Fat**, **Edit Min Fat**, **Edit Max Muscles** and **Edit Stuffed Belly:** the body editors (below).
-- **Clothes Now Worn:** a size for each garment you have on, remembered for that garment.
-- **Tools:** add or take a fat or muscle level by hand, preview any of them, and reload the settings files. **Menu Style** picks how the
-  menu looks (PengVIn, Heavy Weight, Classic, Compact, Glass or Bold) and **Menu Side** puts it on the left or right.
+- **Change Level:** gain or lose a fat or muscle level now, or just try one on without saving anything.
+- **Shape the Body:** the editors for the heaviest body, the thinnest body, the biggest muscles and the full belly (below).
+- **Fit the Clothes:** fix what pokes through or puffs out on the clothes you have on, remembered for each garment.
+- **Options:** switch the mod or parts of it on and off. **Menu Style** picks how the menu looks (PengVIn, Heavy Weight,
+  Classic, Compact, Glass or Bold) and **Menu Side** puts it on the left or right.
+- **Details and Testing:** what the mod knows now, the game's own levels, and **Write Status to Log** for a bug report.
 
-The same settings are also in PengVIn's own menu, under Pause > Settings > PengVIn > Mods > Heavy Weight.
+The switches in Options are also under Pause > Settings > PengVIn > Mods > Heavy Weight, with the menu's keys. Everything else is
+in the menu in the game only, where you can see what it does.
 
 ## Editing the bodies
 
-The menu has four editors for the character you play:
+**Shape the Body** has four editors for the character you play:
 
-- **Edit Max Fat:** the body at Max, the heaviest. Chest, belly, hips, butt, legs, arms, back, neck and face, how the arms
+- **Heaviest Body:** the body at Max, the heaviest. Chest, belly, hips, butt, legs, arms, back, neck and face, how the arms
   hang, how the belly swings, and the weight the pause menu shows. The levels from Chubby 1 on grow evenly towards it.
-- **Edit Min Fat:** the body at Min, the thinnest, with its face and weight. Low 3 to Low 1 grow evenly towards it.
-- **Edit Max Muscles:** the muscles at the top level, on top of whatever fat they have. **Replace Fat** sets how much of
+- **Thinnest Body:** the body at Min, the thinnest, with its face and weight. Low 3 to Low 1 grow evenly towards it.
+- **Biggest Muscles:** the muscles at the top level, on top of whatever fat they have. **Replace Fat** sets how much of
   the fat body the muscles take away, **Weight Added** what they add in the pause menu, and **Skin Detail Texture** which
   of the game's skin detail maps each level gets.
-- **Edit Stuffed Belly:** the belly when it is full, on top of whatever body there is, and **Hours To Digest**. **Fill Up**
+- **Full Belly:** the belly when it is full, on top of whatever body there is, and **Hours To Digest**. **Fill Up**
   and **Empty** are there to try it without eating.
 
 While one of their pages is open, the character has that body, so you see every change at once. The weight at the top of
@@ -195,9 +198,9 @@ Changes** takes back everything since you opened the page. The presets:
 
 | | Lucia | Jason |
 |---|---|---|
-| Max Fat | Apple (default), Realistic Apple, Pear, Hourglass | Default, Beer Belly |
-| Min Fat | Underweight (default) | Underweight (default) |
-| Max Muscles | The Juice (default) | Buffed (default) |
+| Heaviest Body | Apple (default), Realistic Apple, Pear, Hourglass | Default, Beer Belly |
+| Thinnest Body | Underweight (default) | Underweight (default) |
+| Biggest Muscles | The Juice (default) | Buffed (default) |
 
 Default Vanilla, in each of them, adds nothing to the game's own body.
 
@@ -209,16 +212,16 @@ and legs) and **Pear** (more of it on the hips and legs):
   <img src="screenshots/lucia-levels.jpg" width="49.4%" alt="Lucia at five fat levels with the Pear preset">
 </p>
 
-Tools has previews of every fat and muscle level, and the buttons **Fat +1/-1** and **Muscle +1/-1**, which go through
-all of them, the game's own included.
+**Change Level** goes through every fat and muscle level, the game's own included, and can show any of them without
+saving it.
 
 Saves from older versions keep their levels. Don't go back to an older version with saves made in this one: it doesn't
 know the new levels and shows other ones.
 
 ## Make it yours
 
-The files in your mods folder's `.pengvin/data/heavy-weight/` can be edited while the game runs; then use Tools > Reload
-Settings Files.
+The files in your mods folder's `.pengvin/data/heavy-weight/` can be edited while the game runs; then use Details and
+Testing > Reload Settings Files.
 - `presets`: your own bodies, written by the editors (`<who>_14.ini` Max fat, `<who>_min.ini` Min fat, `<who>_muscle.ini`
   muscles). Delete one to go back to the preset.
 - `defaults`, `defaults/min` and `defaults/muscle`: the presets. A file of your own here, such as `lucia_very_round.ini`, shows up under Load
@@ -226,7 +229,7 @@ Settings Files.
   `fit.arm_gap_no_muscle` cm, `fit.shoulder_w` cm, `physics.belly*` percent, `stats.weight` pounds, `mix.less_fat`
   (Replace Fat) percent, `skin.*` the muscle levels' skin detail.
 - `stuffed.ini`: the stuffed belly, written by its editor. Delete it to go back to the default.
-- `garments.ini`: clothes sizes, made on the Clothes Now Worn page.
+- `garments.ini`: clothes sizes, made on the Fit the Clothes page.
 
 ## Remove
 
@@ -242,8 +245,8 @@ Max for everything above Medium 3.
 - **The menu key does nothing:** pick another key for Open Heavy Weight Menu in PengVIn's Mods settings. If you rebound it
   before, that choice stays in place of =. The log says when the key reaches the mod ("keys: the menu's key = reached
   the mod"). The = key is also PengVIn's next radio track; while it opens the menu, it doesn't skip tracks.
-- **Arms go through the hips:** Arms Avoid Hips works from Chubby 1 on, with Clothes Fit on, and needs an arm gap in the
-  body at Max (Edit Max Fat > Pose, Physics, Weight; -11 means never pushed).
+- **Arms go through the hips:** Arms Stay Outside the Hips works from Chubby 1 on, with Clothes and Arms Fit on, and needs an arm gap in the
+  body at Max (Heaviest Body > Face, Pose, Physics and Weight; -11 means never pushed).
 - **Anything else:** send `.pengvin/logs/heavy-weight.log` from your mods folder, and say which PengVIn version you use.
 
 ## How it works
@@ -267,8 +270,8 @@ In Making Gainz the mod knows the scene by what Lucia wears: every scene of the 
 
 The body itself is a set of named controls (belly fat, hip width, calf muscle..), each a number. Whenever the game writes
 its own body, the mod puts the level's numbers in their place. Above Max the game's own Max is the start and the body from
-Edit Max Fat (or the preset) is the end; the levels between are blended evenly. Below Low it is the same between the
-game's Low and the body from Edit Min Fat. Fat and shape are replaced, muscle is added to what the game has for your
+Heaviest Body (or the preset) is the end; the levels between are blended evenly. Below Low it is the same between the
+game's Low and the body from Thinnest Body. Fat and shape are replaced, muscle is added to what the game has for your
 muscle level. The wardrobe's and the pause menu's copies of a character are found and shaped the same way.
 
 ### The gym's weights

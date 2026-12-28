@@ -60,9 +60,25 @@ KeroMenu menuNamed(const char* t) {
         if (g_menus[i] == t) return KeroMenu(i + 1);
     return 0;
 }
+// The addon's texts name its own pages and rows: here by the names they have in this menu.
+std::string plain(std::string t) {
+    static const std::pair<const char*, const char*> kSame[] = {
+        {"Tools > Preview", "Change Level > Try"}, {"Try Fat", "Try a Fat Level"}, {"Try Muscles and Muscle Level", "Try a Muscle Level"},
+        {"Edit Max Fat", "Heaviest Body"}, {"Edit Min Fat", "Thinnest Body"}, {"Edit Max Muscles", "Biggest Muscles"}, {"Edit Stuffed Belly", "Full Belly"},
+        {"Unlock Weight Gain After Making Gainz", "Weight Changes After Making Gainz"}, {"Preview Fat", "Try a Fat Level"}, {"Preview Muscles", "Try a Muscle Level"},
+        {"Clothes Fit on", "Clothes and Arms Fit on"}, {"Tools > ", "Details and Testing > "}};
+    for (const auto& s : kSame)
+        for (size_t at = 0; (at = t.find(s.first, at)) != std::string::npos; at += strlen(s.second)) t.replace(at, strlen(s.first), s.second);
+    return t;
+}
 std::string pageName(KeroMenu m) {
     const std::string t = title(m);
-    if (t.compare(0, 13, "Heavy Weight ") == 0) return t.substr(13);
+    static const std::pair<const char*, const char*> kNames[] = {
+        {"Heavy Weight Max Fat", "Heaviest Body"}, {"Heavy Weight Min Fat", "Thinnest Body"}, {"Heavy Weight Max Muscles", "Biggest Muscles"},
+        {"Heavy Weight Stuffed Belly", "Full Belly"}, {"Heavy Weight Clothes", "Clothes"}, {"Load Preset", "Ready-Made Bodies"}};
+    for (const auto& n : kNames)
+        if (t == n.first) return n.second;
+    if (const size_t at = t.find(": "); at != std::string::npos) return t.substr(at + 2);  // ("Fat: Chest, Belly and Waist")
     return t;
 }
 // The rows of the root page that the status on top shows instead.
@@ -76,7 +92,7 @@ std::vector<KeroItem> rowsOf(KeroMenu m) {
     std::vector<KeroItem> out;
     if (m < 1 || m > g_order.size()) return out;
     for (KeroItem h : g_order[m - 1])
-        if (const Item* it = item(h); it && it->visible && it->bound && !onTop(*it)) out.push_back(h);
+        if (const Item* it = item(h); it && it->visible && it->bound && !onTop(*it) && (!it->needs || item(it->needs)->value != 0)) out.push_back(h);
     return out;
 }
 std::string infoText(const Item& it) {
@@ -87,7 +103,7 @@ std::string infoText(const Item& it) {
 // The addon's format for a value ("%d%%", "-%.0f%%", "%.2f cm"): its one conversion decides int or double.
 std::string fmtValue(const Item& it) {
     char b[96];
-    const std::string& f = it.fmt;
+    const std::string f = it.value == 0 && !it.fmt.empty() && (it.fmt[0] == '-' || it.fmt[0] == '+') ? it.fmt.substr(1) : it.fmt;  // (no "-0%")
     char conv = 0;
     for (size_t i = 0; i < f.size(); ++i) {
         if (f[i] != '%') continue;
@@ -172,15 +188,6 @@ void openMenu() {
 void closeMenu() {
     g_open = false;
     g_stack.clear();
-}
-// The page in view is one of an editor's: its "Body Shown" row keeps that editor's body on.
-bool editorPageOpen() {
-    if (!g_open || g_stack.empty()) return false;
-    const KeroMenu m = g_stack.back().menu;
-    if (m < 1 || m > g_order.size()) return false;
-    for (KeroItem h : g_order[m - 1])
-        if (const Item* it = item(h); it && it->visible && (it->fn == reinterpret_cast<void*>(&txtBody) || it->fn == reinterpret_cast<void*>(&txtHeading))) return true;
-    return false;
 }
 // The next row that can be chosen from i, going by dir (round the page), or -1.
 int nextSelectable(const std::vector<KeroItem>& rows, int i, int dir) {
@@ -281,20 +288,25 @@ void menuLayout() {
                 continue;
             }
             RowView r;
-            r.label = it.label, r.kind = it.kind, r.value = valueText(it), r.on = it.kind == K_TOGGLE && it.value != 0;
+            r.label = it.show.empty() ? it.label : it.show, r.kind = it.kind, r.value = valueText(it), r.on = it.kind == K_TOGGLE && it.value != 0;
             // ("---- Chest ----": a part's heading on the editors' pages, a text row to Kerosene; a section here)
             if (it.kind == K_INFO && it.label.size() > 10 && it.label.compare(0, 5, "---- ") == 0 && it.label.compare(it.label.size() - 5, 5, " ----") == 0)
                 r.kind = K_HEADER, r.label = it.label.substr(5, it.label.size() - 10), r.value.clear();
             r.adjustable = it.kind == K_INT || it.kind == K_FLOAT || it.kind == K_LIST || it.kind == K_TOGGLE;
             if ((it.kind == K_INT || it.kind == K_FLOAT) && it.hi > it.lo) r.frac = float(std::min(1.0, std::max(0.0, (it.value - it.lo) / (it.hi - it.lo))));
-            if (i == at.sel && selectable(it)) v.sel = int(v.rows.size()), v.desc = it.desc;
+            if (i == at.sel && selectable(it)) v.sel = int(v.rows.size()), v.desc = plain(it.desc);
             v.rows.push_back(std::move(r));
         }
         const std::string close = g_closeKey.empty() ? std::string() : "   " + g_closeKey + ": close";
         v.hint = g_padHints ? "D-pad: choose and change   LB + Left/Right: bigger steps   A: select   B: back" + close
                             : "Arrows: choose and change   Shift: bigger steps   Enter: select   Backspace: back" + close;
-        if (g_padHints) v.keys = {{"D-pad", "Choose"}, {"LB", "Bigger steps"}, {"A", "Select"}, {"B", "Back"}};
-        else v.keys = {{"Arrows", "Choose"}, {"Shift", "Bigger steps"}, {"Enter", "Select"}, {"Bksp", "Back"}};
+        // the keys that do something on this row
+        const Item* cur = at.sel >= 0 && at.sel < n ? item(rows[size_t(at.sel)]) : nullptr;
+        const Kind ck = cur ? cur->kind : K_INFO;
+        v.keys = {{g_padHints ? "D-pad" : "Arrows", ck == K_INT || ck == K_FLOAT || ck == K_LIST ? "Move, change" : "Move"}};
+        if (ck == K_INT || ck == K_FLOAT) v.keys.emplace_back(g_padHints ? "LB" : "Shift", "Faster");
+        else if (cur && selectable(*cur)) v.keys.emplace_back(g_padHints ? "A" : "Enter", ck == K_LINK ? "Open" : ck == K_TOGGLE ? "Switch" : ck == K_LIST ? "Next" : "Do it");
+        if (g_stack.size() > 1) v.keys.emplace_back(g_padHints ? "B" : "Bksp", "Back");
         if (!g_closeKey.empty()) v.keys.emplace_back(g_closeKey, "Close");
         // who and the stage, as numbers for the header
         const int me = g_pedWho;
@@ -464,7 +476,7 @@ struct Paint {
         return lines;
     }
 };
-// ---- the looks: Tools > Menu Style and Menu Side (kept between sessions) ----
+// ---- the looks: Options > Menu Style and Menu Side (kept between sessions) ----
 struct Theme {
     const char* name;
     float w, rowH, headH, statusLine, pageH;  // sizes at 1080p
@@ -548,7 +560,7 @@ void drawCards(const Paint& p, const View& v, const Theme& T) {
             p.text(x + pad, my + 18 * s, 18 * s, "Min", 12, kDim);
             p.text(x + w - pad, my + 18 * s, 18 * s, "Max", 12, kDim, 2);
             char b[64];
-            snprintf(b, sizeof b, "Stage %d of %d", v.place + 1, kAllStages);
+            snprintf(b, sizeof b, "Level %d of %d", v.place + 1, kAllStages);
             p.text(x + w * 0.5f, my + 18 * s, 18 * s, b, 12, kDim, 1);
             snprintf(b, sizeof b, "%d lb", v.lb);
             if (v.lb > 0) p.text(x + pad, my + 36 * s, 20 * s, b, 16, kText);
@@ -744,7 +756,7 @@ void drawPengvin(const Paint& p, const View& v, const Theme& T) {
             char b[64];
             snprintf(b, sizeof b, "%d lb", v.lb);
             if (v.lb > 0) p.text(bx + 12 * s, my + 14 * s, 20 * s, b, 13, kMuted);
-            snprintf(b, sizeof b, "Stage %d of %d", v.place + 1, kAllStages);
+            snprintf(b, sizeof b, "Level %d of %d", v.place + 1, kAllStages);
             p.text(bx + bw * 0.5f, my + 14 * s, 20 * s, b, 12, kQuiet, 1);
             if (!v.other.empty()) p.text(bx + bw - 12 * s, my + 14 * s, 20 * s, p.fit(v.other, 12, bw * 0.42f), 12, kQuiet, 2);
         } else {
@@ -789,7 +801,7 @@ void drawPengvin(const Paint& p, const View& v, const Theme& T) {
             if (sel) left = right - pill(right, cy, "Open", kAccent, nullptr, kWhite, true);
             else p.text(right - 2 * s, y, rowH, ">", T.label, kMuted, 2), left = right - 14 * s;
         } else if (r.kind == K_ACTION) {
-            if (sel) left = right - pill(right, cy, "Run", kAccent, nullptr, kWhite, true);
+            if (sel) left = right - pill(right, cy, "Do it", kAccent, nullptr, kWhite, true);
             else p.text(right - 2 * s, y, rowH, ">", T.label, kQuiet, 2), left = right - 14 * s;
         } else if (!r.value.empty()) {
             const float barW = r.frac >= 0 ? 96 * s : 0;
@@ -829,6 +841,96 @@ void drawPengvin(const Paint& p, const View& v, const Theme& T) {
         p.text(cx + kw + 6 * s, ly, chipH, k.second, 12, kQuiet);
         cx += kw + 6 * s + lw + 12 * s;
     }
+}
+
+// ---- the pages as this menu has them ----
+// The addon's rows, on five pages by what one wants to do, and in plainer words. Only which page shows a row, and its text: the
+// rows stay the addon's own. A row that isn't named here (a newer version's) goes on the last page.
+void arrangePages() {
+    const KeroMenu root = menuNamed("Heavy Weight"), tools = menuNamed("Heavy Weight Tools"), clothes = menuNamed("Heavy Weight Clothes");
+    if (!root || !tools) return;
+    std::set<KeroItem> placed;
+    struct Row { const char *label, *show, *desc; };  // show, desc: null as the addon has it
+    auto rowNamed = [&](KeroMenu from, const char* label) -> KeroItem {
+        for (KeroItem h : g_order[from - 1])
+            if (item(h)->label == label) return h;
+        return 0;
+    };
+    auto say = [&](KeroItem h, const Row& r) {
+        if (r.show) item(h)->show = r.show;
+        if (r.desc) item(h)->desc = r.desc;
+    };
+    auto put = [&](KeroMenu to, KeroMenu from, std::initializer_list<Row> rows) {
+        for (const Row& r : rows)
+            if (const KeroItem h = rowNamed(from, r.label)) say(h, r), g_order[to - 1].push_back(h), placed.insert(h);
+    };
+    const KeroMenu level = kMenuCreate(nullptr, "Change Level"), shape = kMenuCreate(nullptr, "Shape the Body"), options = kMenuCreate(nullptr, "Options"), more = kMenuCreate(nullptr, "Details and Testing");
+    auto head = [&](KeroMenu m, const char* t) { kAddHeader(nullptr, m, t); };
+
+    head(level, "Fat");
+    put(level, tools, {{"Fat +1", "Gain a Level", "One fat level heavier, now. Goes into your next save."}, {"Fat -1", "Lose a Level", "One fat level thinner, now. Goes into your next save."}});
+    head(level, "Muscle");
+    put(level, tools, {{"Muscle +1", "Gain a Level", "One muscle level stronger, now. Goes into your next save."}, {"Muscle -1", "Lose a Level", "One muscle level weaker, now. Goes into your next save."}});
+    head(level, "Just Look (nothing is saved)");
+    put(level, tools, {{"Preview Fat", "Try a Fat Level", "Shows the fat level you pick below, until you switch this off."}, {"Fat Stage", "Fat Level Shown", "Left and right go through all of them, from Min to Max."},
+                       {"Preview Muscles", "Try a Muscle Level", "Shows the muscle level you pick below, until you switch this off."}, {"Muscle Level", "Muscle Level Shown", nullptr}});
+    head(level, "Start Over");
+    put(level, tools, {{"Back to the Game's Level", "Remove Added Levels", "Drops every level this mod added, fat and muscle. The game's own level stays."}});
+    for (const auto& n : {std::make_pair("Preview Fat", "Fat Stage"), std::make_pair("Preview Muscles", "Muscle Level")})
+        if (const KeroItem a = rowNamed(tools, n.first), b = rowNamed(tools, n.second); a && b) item(b)->needs = a;
+
+    put(shape, root, {{"Edit Max Fat", "Heaviest Body", "How the body looks at Max, the heaviest level. The levels from Chubby 1 on grow towards it."},
+                      {"Edit Min Fat", "Thinnest Body", "How the body looks at Min, the thinnest level. Low 3 to Low 1 go towards it."},
+                      {"Edit Max Muscles", "Biggest Muscles", "How the muscles look at the top level. The added muscle levels grow towards them."},
+                      {"Edit Stuffed Belly", "Full Belly", "How the belly looks after a big meal, and how long that lasts."}});
+
+    head(options, "Body");
+    put(options, root, {{"Enabled", "Heavy Weight On", "Off: the game's own bodies. Your levels are kept."},
+                        {"Stuffed Belly", "Belly Grows When Eating", "Every bite makes the belly bigger for a while. It goes back as the game's time passes."},
+                        {"Belly Physics", "Belly Moves", "The belly swings as the body moves, more with every level. Needs Clothes and Arms Fit."},
+                        {"Clothes Fit", "Clothes and Arms Fit", "Clothes sit on the bigger body, and shoulders and arms move out with it."},
+                        {"Arms Avoid Hips", "Arms Stay Outside the Hips", "Arms are pushed softly off the hips and thighs. Needs Clothes and Arms Fit."}});
+    head(options, "Game");
+    put(options, root, {{"Stage Names In Fitness App", "Show Levels in Fitness App", "The Fitness app and the pause menu say Chubby 2, not just Max."},
+                        {"Unlock Weight Gain After Making Gainz", "Weight Changes After Making Gainz", "After that mission the story locks Lucia's weight for a while. On: she can gain and lose all the same."}});
+    head(options, "This Menu");
+    put(options, tools, {{"Menu Style", "Menu Style", nullptr}, {"Menu Side", "Menu Side", nullptr}});
+
+    head(more, "Now");
+    put(more, root, {{"Muscles", "Muscle Level", nullptr}, {"Save", "Save Slot", nullptr}, {"Game Record", "Game's Own Record", nullptr}, {"Clothes Fit Now", "Clothes Moved By", nullptr}});
+    put(more, tools, {{"Current Skin Texture", "Skin Texture", nullptr}});
+    head(more, "Testing");
+    put(more, tools, {{"Set Game's Fat Level", nullptr, nullptr}, {"Set Game's Muscle Level", nullptr, nullptr}, {"Reload Settings Files", nullptr, "Reads the body and clothes files again after you changed them by hand."}});
+    kAddAction(nullptr, more, "Write Status to Log", "For a bug report: what the mod knows now, in .pengvin/logs/heavy-weight.log.", writeStatus, nullptr);
+
+    if (clothes) {
+        static const Row kClothes[] = {
+            {"Belly Under Top", "Flatten Belly Under It", "Pulls the belly in while this is worn, if it pokes through."}, {"Belly Under Bottoms", "Flatten Belly Under It", "Pulls the belly in while this is worn, if it pokes through."},
+            {"Chest Under Top", "Flatten Chest Under It", "Pulls the chest in while this is worn, if it pokes through."}, {"Chest Under Bra", "Flatten Chest Under It", "Pulls the chest in while this is worn, if it pokes through."},
+            {"Butt Under Top", "Flatten Butt Under It", "Pulls the butt in while this is worn, if it pokes through."}, {"Butt Under Bottoms", "Flatten Butt Under It", "Pulls the butt in while this is worn, if it pokes through."},
+            {"Arms Under Top", "Slim Arms Under It", "Pulls the upper arms in under the sleeves, if they poke through."},
+            {"Top Hips", "Tighter at the Hips", "Makes the garment itself narrower at the hips and butt."}, {"Bottoms Hips", "Tighter at the Hips", "Makes the garment itself narrower at the hips and butt."},
+            {"Love Handles With Top", "Smaller Love Handles", "Less at the sides of the waist while this is worn."}, {"Love Handles With Bottoms", "Smaller Love Handles", "Less at the sides of the waist while this is worn."},
+            {"Top Size", "Bigger All Over", "Makes the garment itself larger everywhere."}, {"Bottoms Size", "Bigger All Over", "Makes the garment itself larger everywhere."}, {"Bra Size", "Bigger All Over", "Makes the garment itself larger everywhere."},
+            {"Top Belly", "Bigger at the Belly", "Makes the garment itself larger at the front of the waist."}, {"Bottoms Belly", "Bigger at the Belly", "Makes the garment itself larger at the front of the waist."},
+            {"Top", "Wearing", nullptr}, {"Bottoms", "Wearing", nullptr}, {"Bra", "Wearing", nullptr}, {"Back to Defaults", "Reset These Clothes", nullptr}};
+        for (const Row& r : kClothes)
+            for (KeroItem h : g_order[clothes - 1])
+                if (Item* it = item(h); it->label == r.label && it->kind != K_HEADER) say(h, r);
+    }
+    // what is left over, then the first page: the status on top keeps its rows
+    std::vector<KeroItem> first;
+    for (KeroItem h : g_order[root - 1])
+        if (onTop(*item(h))) first.push_back(h);
+        else if (!placed.count(h) && !(item(h)->kind == K_LINK && (item(h)->target == tools || item(h)->target == clothes))) g_order[more - 1].push_back(h);
+    for (KeroItem h : g_order[tools - 1])
+        if (!placed.count(h)) g_order[more - 1].push_back(h);
+    g_order[root - 1] = first;
+    kAddLink(nullptr, root, "Change Level", "Gain or lose fat and muscle now, or just try a level on.", level);
+    kAddLink(nullptr, root, "Shape the Body", "Make the heaviest, the thinnest and the strongest body yourself.", shape);
+    if (clothes) kAddLink(nullptr, root, "Fit the Clothes", "Fix what pokes through or puffs out on the clothes worn now. Remembered for each garment.", clothes);
+    kAddLink(nullptr, root, "Options", "Switch parts of the mod on and off, and choose how this menu looks.", options);
+    kAddLink(nullptr, root, "Details and Testing", "What the mod knows now, and tools for testing and bug reports.", more);
 }
 
 void onOverlay(uintptr_t, const pengvin_overlay_t* o) {
