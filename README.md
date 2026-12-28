@@ -172,8 +172,9 @@ Max for everything above Medium 3.
 
 ## Problems
 
-- **Saves:** levels follow your saves by watching PengVIn's save folder, `~/.local/share/PengVIn/<title>/saves`,
-  profiles included. If your saves are somewhere else, start the game with `HEAVY_WEIGHT_SAVES=/path/to/saves`.
+- **Saves:** levels are kept in the save itself, so they follow it to another playthrough or page. That needs PengVIn
+  0.3.1 or newer; on older versions the mod watches PengVIn's save folder, `~/.local/share/PengVIn/saves/<title>/saves`, profiles
+  included. If your saves are somewhere else there, start the game with `HEAVY_WEIGHT_SAVES=/path/to/saves`.
 - **The menu key does nothing:** pick another key for Open Heavy Weight Menu in PengVIn's Mods settings. If you rebound it
   before, that choice stays in place of =. The log says when the key reaches the mod ("keys: the menu's key = reached
   the mod"). The = key is also PengVIn's next radio track; while it opens the menu, it doesn't skip tracks.

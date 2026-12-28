@@ -20,6 +20,7 @@
 #include <immintrin.h>
 #include <cctype>
 #include <dirent.h>
+#include <fcntl.h>
 #include <fnmatch.h>
 #include <poll.h>
 #include <pthread.h>
@@ -142,6 +143,15 @@ inline BOOL K32QueryWorkingSetEx(HANDLE, PSAPI_WORKING_SET_EX_INFORMATION* ws, D
     const uintptr_t first = (uintptr_t)ws[0].VirtualAddress;
     for (size_t i = 0; i < n; ++i)
         if ((uintptr_t)ws[i].VirtualAddress != first + i * 0x1000) return FALSE;
+    // The page map tells pages in memory (bit 63) and swapped out (bit 62) apart from those never used; mincore only the first.
+    static const int pagemap = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+    uint64_t map[1024];
+    for (size_t at = 0; pagemap >= 0; at += 1024) {
+        if (at >= n) return TRUE;
+        const size_t m = n - at < 1024 ? n - at : 1024;
+        if (pread(pagemap, map, m * 8, off_t((first / 0x1000 + at) * 8)) != ssize_t(m * 8)) break;
+        for (size_t i = 0; i < m; ++i) ws[at + i].VirtualAttributes.Valid = (map[i] >> 62) != 0;
+    }
     unsigned char vec[4096];
     for (size_t at = 0; at < n; at += sizeof vec) {
         const size_t m = n - at < sizeof vec ? n - at : sizeof vec;
@@ -177,3 +187,4 @@ struct HwGuard {
 bool hw_pv_detour(uintptr_t target, const uint8_t* expected, size_t n, const void* detour, uintptr_t* trampoline);
 uintptr_t hw_pv_stub(const uint8_t* code, size_t n);
 bool hw_pv_readable(uintptr_t at, size_t n);
+bool hw_pv_watch_saves();  // false when this PengVIn has no saves interface (mod interface 1.6)

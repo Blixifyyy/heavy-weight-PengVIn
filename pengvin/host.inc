@@ -293,6 +293,50 @@ bool hw_pv_readable(uintptr_t at, size_t n) {
     return h->memory.is_readable(at, n);
 }
 
+// PengVIn's saves interface: the levels of both, kept in the save itself.
+namespace hwpv {
+constexpr const char* kSaveData = "Save Game Data";  // the blob of a story save that is the save (its header is another)
+pengvin_utf8_t lit(const char* s) { return pengvin_utf8_t{reinterpret_cast<const uint8_t*>(s), strlen(s)}; }
+bool storySave(pengvin_utf8_t container, const pengvin_save_blobs_t* blobs, int& slot) {
+    if (!g_pvLive.load() || !blobs) return false;
+    slot = sarcSlot(utf8(container).c_str());
+    return slot >= 0 && blobs->title_touches(blobs->ctx, lit(kSaveData));  // (the load menu reads the headers alone)
+}
+void onSaveRead(uintptr_t, pengvin_utf8_t container, const pengvin_save_blobs_t* blobs) {
+    try {
+        int slot = -1;
+        if (!storySave(container, blobs, slot)) return;
+        char b[256] = "";
+        const int64_t n = blobs->read(blobs->ctx, lit(kStagesBlob), reinterpret_cast<uint8_t*>(b), sizeof b - 1);
+        SavedStages in;
+        if (n > 0 && n < int64_t(sizeof b)) b[n] = 0, stagesOf(b, in);
+        pushSaveEvent(true, slot, false, in);
+    } catch (...) {
+    }
+}
+void onSaveWrite(uintptr_t, pengvin_utf8_t container, const pengvin_save_blobs_t* blobs) {
+    try {
+        int slot = -1;
+        if (!storySave(container, blobs, slot)) return;
+        const std::string now = stagesNow();
+        if (!now.empty()) blobs->write(blobs->ctx, lit(kStagesBlob), reinterpret_cast<const uint8_t*>(now.data()), now.size());
+        pushSaveEvent(false, slot, true);
+    } catch (...) {
+    }
+}
+}  // namespace hwpv
+bool hw_pv_watch_saves() {
+    const pengvin_host_api_t* h = hwpv::g_host;
+    if (!h || h->size < offsetof(pengvin_host_api_t, saves) + sizeof h->saves || !h->saves.watch) return false;
+    static uint64_t handle = 0;
+    if (handle) return true;
+    pengvin_save_watcher_t w{};
+    w.size = sizeof w, w.on_read = hwpv::onSaveRead, w.on_write = hwpv::onSaveWrite;
+    hwpv::Unguarded off;
+    handle = h->saves.watch(h->saves.ctx, &w, 0);
+    return handle != 0;
+}
+
 // ============================================================================================
 //  Kerosene's menu, on PengVIn's mod settings
 // ============================================================================================
@@ -724,7 +768,8 @@ void onTick(uintptr_t, uint32_t, double dt, bool) {
     guarded([&] { menuInput(); });
     guarded([&] {
         // the body at Max follows the sliders while "Edit Body at Max" is on (Kerosene: while its page was in view)
-        if (g_editOn && !editBeat(g_editSet) && g_pagesWho != -2) {
+        // An editor's page open in the in-game menu goes first (it beats for its own set).
+        if (g_editOn && !editorPageOpen() && !editBeat(g_editSet) && g_pagesWho != -2) {
             toast(g_pagesWho < 0 ? "Heavy Weight: play as Jason or Lucia to change the body at Max" : "Heavy Weight: no body at Max (the defaults folder is missing)");
             g_editOn = false;
             if (g_editId[g_editSet]) g_host->config.set_bool(g_host->config.ctx, g_editId[g_editSet], false);

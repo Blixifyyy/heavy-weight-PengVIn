@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Heavy Weight under PengVIn: which save slot the game loads and writes. PengVIn keeps a title's saves itself, as folders
-// (pengvin-hle xgamesave): <root>/<title id>/saves/<user>/SARC000N~<hash>/v<version>/ with blob "0" (the save) and "1"
-// (its header). A save writes a whole new v<N+1>.new/ and renames it to v<N+1>; a load reads blob 0. Both are seen with
+// (pengvin-hle xgamesave): <root>/<title id>/saves/<user>/<configuration>/SARC000N~<hash>/v<version>/ with blob "0" (the save) and "1"
+// (its header). A save writes a whole new v<N+1>.new/ and renames it to v<N+1>; a load reads blob 0.
+// From mod interface 1.6 on PengVIn tells its mods of both, and keeps a blob of ours in the save itself: the levels go
+// with it wherever it goes (another playthrough or page has the same slot numbers). Before that, both are seen with
 // inotify. (Included in heavy_weight.cpp's own namespace.)
 std::atomic<bool> g_saveStop{false};
 std::atomic<bool> g_saveRunning{false};
@@ -49,6 +51,7 @@ std::vector<std::string> saveRoots() {
     else if (const char* h = getenv("HOME"); h && h[0]) base = std::string(h) + "/.local/share";
     std::vector<std::string> titles;  // folders that may hold <title id>/saves
     if (!base.empty()) {
+        titles.push_back(base + "/PengVIn/saves");  // (paths.saves' default)
         titles.push_back(base + "/PengVIn");
         for (const std::string& prof : listDirs(base + "/PengVIn/profiles")) titles.push_back(base + "/PengVIn/profiles/" + prof + "/saves");
     }
@@ -66,7 +69,7 @@ std::vector<std::string> saveRoots() {
     return out;
 }
 
-// level: 0 a root (users in it), 1 a user (slots in it), 2 a slot (versions in it), 3 a version (blobs in it)
+// level: 0 a root (users in it), 1 a user (configurations in it) or, with slot -2, a configuration (slots in it), 2 a slot (versions in it), 3 a version (blobs in it)
 struct Watched { std::string path; int level, slot; };
 void watchTree(int fd, std::map<int, Watched>& wd, const std::string& path, int level, int slot) {
     const uint32_t mask = level == 3 ? uint32_t(IN_ACCESS | IN_ONLYDIR) : uint32_t(IN_CREATE | IN_MOVED_TO | IN_ONLYDIR);
@@ -78,6 +81,7 @@ void watchTree(int fd, std::map<int, Watched>& wd, const std::string& path, int 
         if (level == 1) {
             const int s = sarcSlot(n.c_str());
             if (s >= 0) watchTree(fd, wd, path + "/" + n, 2, s);
+            else if (slot != -2 && n.find('.') == std::string::npos) watchTree(fd, wd, path + "/" + n, 1, -2);
         } else if (level == 2) {
             if (isVersion(n.c_str())) watchTree(fd, wd, path + "/" + n, 3, slot);
         } else {
@@ -125,7 +129,13 @@ void saveWatch(int fd) {
                 }
             } else if (w.level == 1) {
                 const int s = sarcSlot(name);
-                if (s >= 0) watchTree(fd, wd, sub, 2, s);
+                if (s >= 0) {
+                    watchTree(fd, wd, sub, 2, s);
+                    for (const std::string& v : listDirs(sub))  // a slot's first save, committed before the watch was there
+                        if (isVersion(v.c_str())) { pushSaveEvent(false, s, true); break; }
+                } else if (w.slot != -2 && !strchr(name, '.')) {
+                    watchTree(fd, wd, sub, 1, -2);
+                }
             } else {
                 watchTree(fd, wd, sub, 1, -1);
             }
@@ -137,6 +147,11 @@ void saveWatch(int fd) {
 bool hookSaves() {
     if (!g_evLockInit) InitializeCriticalSection(&g_evLock), g_evLockInit = true;
     if (g_saveRunning.load()) return true;
+    if (hw_pv_watch_saves()) {
+        g_saveWhere = "through PengVIn's saves interface";
+        g_saveRunning.store(true);
+        return true;
+    }
     const std::vector<std::string> roots = saveRoots();
     g_saveWhere.clear();
     for (const std::string& r : roots) g_saveWhere += (g_saveWhere.empty() ? "" : ", ") + r;
@@ -154,3 +169,25 @@ bool hookSaves() {
     return !roots.empty();
 }
 void unhookSaves() { g_saveStop.store(true); }
+
+// ---- the saves interface (on the title's thread that reads or writes the save) ----
+constexpr const char* kStagesBlob = "stages";
+// "1 <Jason's five numbers> <Lucia's five>", as the rows of saves.ini have them
+bool stagesOf(const char* text, SavedStages& out) {
+    int n = 0, ver = 0;
+    int* a = out.v[0];
+    int* b = out.v[1];
+    n = sscanf(text, "%d %d %d %d %d %d %d %d %d %d %d", &ver, a, a + 1, a + 2, a + 3, a + 4, b, b + 1, b + 2, b + 3, b + 4);
+    out.told = n == 11 && ver == 1 ? 1 : 0;
+    return out.told == 1;
+}
+std::string stagesNow() {  // what the last tick left; "" when it can't be said (a load under way)
+    char b[200] = "";
+    EnterCriticalSection(&g_evLock);
+    if (g_last.ok) {
+        const int *x = g_last.v[0], *y = g_last.v[1];
+        snprintf(b, sizeof b, "1 %d %d %d %d %d %d %d %d %d %d", x[0], x[1], x[2], x[3], x[4], y[0], y[1], y[2], y[3], y[4]);
+    }
+    LeaveCriticalSection(&g_evLock);
+    return b;
+}

@@ -11,6 +11,7 @@
 std::atomic<bool> g_open{false};
 pengvin_action_id_t g_openAction = 0;
 std::atomic<uint8_t> g_openKey{PENGVIN_VK_OEM_PLUS};  // the hotkey's key as PengVIn has it bound now (0: none)
+std::atomic<uint32_t> g_openPad{PENGVIN_PAD_RIGHT_SHOULDER | PENGVIN_PAD_DPAD_RIGHT};  // its pad buttons
 std::atomic<uint8_t> g_openMods{0};                    // and its modifiers (PENGVIN_MOD_*)
 
 enum Cmd : uint8_t { C_TOGGLE, C_UP, C_DOWN, C_LEFT, C_RIGHT, C_BIG_LEFT, C_BIG_RIGHT, C_ENTER, C_BACK, C_PAGE_UP, C_PAGE_DOWN };
@@ -172,6 +173,15 @@ void closeMenu() {
     g_open = false;
     g_stack.clear();
 }
+// The page in view is one of an editor's: its "Body Shown" row keeps that editor's body on.
+bool editorPageOpen() {
+    if (!g_open || g_stack.empty()) return false;
+    const KeroMenu m = g_stack.back().menu;
+    if (m < 1 || m > g_order.size()) return false;
+    for (KeroItem h : g_order[m - 1])
+        if (const Item* it = item(h); it && it->visible && (it->fn == reinterpret_cast<void*>(&txtBody) || it->fn == reinterpret_cast<void*>(&txtHeading))) return true;
+    return false;
+}
 // The next row that can be chosen from i, going by dir (round the page), or -1.
 int nextSelectable(const std::vector<KeroItem>& rows, int i, int dir) {
     const int n = int(rows.size());
@@ -232,7 +242,8 @@ void menuInput() {
     static uint32_t beat = 0;
     if (beat++ % 60 == 0 && g_openAction && g_host->size >= offsetof(pengvin_host_api_t, gpu_ext) && g_host->actions_ext.get_binding) {
         pengvin_key_chord_t k{};
-        if (g_host->actions_ext.get_binding(g_host->actions_ext.ctx, g_openAction, &k, nullptr)) g_openKey = k.vk, g_openMods = k.modifiers;
+        pengvin_pad_chord_t pad{};
+        if (g_host->actions_ext.get_binding(g_host->actions_ext.ctx, g_openAction, &k, &pad)) g_openKey = k.vk, g_openMods = k.modifiers, g_openPad = pad.buttons;
     }
     std::vector<Queued> cmds;
     {
@@ -257,6 +268,7 @@ void menuLayout() {
         const int n = int(rows.size());
         if (at.sel < 0 || at.sel >= n || !selectable(*item(rows[size_t(at.sel)]))) at.sel = n ? std::max(0, nextSelectable(rows, std::max(-1, std::min(at.sel, n - 1)), 1)) : 0;
         if (at.sel < at.first) at.first = at.sel;
+        if (n && nextSelectable(rows, -1, 1) == at.sel) at.first = 0;  // (the rows above the first that can be chosen come back too)
         const int kShown = g_rowsShown.load(std::memory_order_relaxed);
         if (at.sel >= at.first + kShown) at.first = at.sel - kShown + 1;
         at.first = std::max(0, std::min(at.first, n - kShown));
@@ -375,7 +387,12 @@ uint32_t onPad(uintptr_t, uint32_t slot, bool connected, pengvin_pad_t* pad) {
         return p.swallow;
     }
     p.wasOpen = true;
-    const uint32_t pressed = b & ~p.held;
+    uint32_t pressed = b & ~p.held;
+    // The hotkey's own buttons close the menu (PengVIn sees them after this): no move of theirs in the same press.
+    if (const uint32_t chord = g_openPad.load(std::memory_order_relaxed); chord && (b & chord) == chord) {
+        pressed &= ~chord;
+        if (p.repeating & chord) p.repeating = 0;
+    }
     const bool big = (b & PENGVIN_PAD_LEFT_SHOULDER) != 0;
     const double now = nowSeconds();
     auto move = [&](uint32_t button) -> int {

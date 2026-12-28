@@ -1201,7 +1201,8 @@ void classify(int who) {
 // vodka.exe opens them with kernel32 CreateFileW, so its import of it is pointed here.
 CRITICAL_SECTION g_evLock;
 bool g_evLockInit = false;
-struct SaveEvent { bool load; int slot; ULONGLONG t; };  // t: the real time, as the ticks stop in the pause menu
+struct SavedStages { int told = 0; int v[2][5] = {}; };  // told: 1 the save itself holds them (PengVIn), 0 not known
+struct SaveEvent { bool load; int slot; ULONGLONG t; SavedStages in; };  // t: the real time, as the ticks stop in the pause menu
 std::vector<SaveEvent> g_events;
 // The ticks stop in the pause menu, so a save made there and the game quit from the same menu was never heard of: its slot
 // kept the stages of the save before it. So the hook itself adds the slot's rows to saves.ini (the last row of a slot
@@ -1227,10 +1228,10 @@ void addSlotRows(int slot) {
     }
     g_hookSlot = slot, g_hookSlotT = t;
 }
-void pushSaveEvent(bool load, int slot, bool writing = false) {
+void pushSaveEvent(bool load, int slot, bool writing = false, const SavedStages& in = {}) {
     EnterCriticalSection(&g_evLock);
     if (g_events.size() >= 64) g_events.erase(g_events.begin());  // (the last ones count)
-    g_events.push_back({load, slot, GetTickCount64()});
+    g_events.push_back({load, slot, GetTickCount64(), in});
     if (writing) addSlotRows(slot);
     LeaveCriticalSection(&g_evLock);
 }
@@ -1358,7 +1359,13 @@ std::set<int> g_heldSaves;    // written while a candidate waited: whose stages 
 constexpr ULONGLONG kAlone = 750, kConfirm = 120000;
 void applyLoad(int slot) {
     g_loadedSlot = slot;
+#ifdef PENGVIN_NATIVE
+    const bool first = g_slot[0].empty() && g_slot[1].empty();
+#endif
     for (int w = 0; w < 2; ++w) {
+#ifdef PENGVIN_NATIVE
+        if (first) continue;  // no save has levels of its own yet: what was kept for all of them until now stays
+#endif
         auto it = g_slot[w].find(slot);
         g_st[w].phase = it != g_slot[w].end() ? it->second.phase : 0;
         if (it != g_slot[w].end()) {
@@ -1431,6 +1438,11 @@ void takeSaveEvents() {
     for (const SaveEvent& e : ev) {
         if (!g_burst.empty() && e.t - g_burstLast > kAlone) closeBurst();
         if (e.load) {
+            if (e.in.told == 1)
+                for (int w = 0; w < 2; ++w) {
+                    const int* v = e.in.v[w];
+                    g_slot[w][e.slot] = {v[0], v[1], std::max(0, std::min(topStage(w) - 4, v[2])), v[3] >= 0 && v[3] <= 4 ? v[3] : -1, std::max(0, std::min(3, v[4]))};
+                }
             g_burst.insert(e.slot);
             g_burstLast = e.t;
         } else {
@@ -6325,7 +6337,9 @@ void txtBody(void* u, char* o, uint32_t n) {
 void txtHeading(void* u, char* o, uint32_t n) { editBeat(slotIn(u)), snprintf(o, n, "%s", ""); }
 void slide(void* u, float v) {
     const size_t i = size_t(slotIn(u));
-    if (g_filling || i >= g_sliders.size() || !std::isfinite(v) || !editBeat(g_sliders[i].set)) return;
+    if (g_filling || i >= g_sliders.size() || !std::isfinite(v)) return;
+    const bool open = g_edit.on && g_edit.set == g_sliders[i].set && g_edit.who == g_pagesWho;
+    if (!editBeat(g_sliders[i].set)) return;
     Vals& to = bodyOf(g_edit.set, g_edit.who).v;
     const std::string& key = g_sliders[i].key;
     if (g_sliders[i].list > 0) v += float(g_sliders[i].list);
@@ -6337,7 +6351,7 @@ void slide(void* u, float v) {
     if (skin)  // the second change stays above the first: it is moved along
         for (const char* k : {"skin.fat_map2", "skin.fat_from2"}) to[k] = skinVal(to, k);
     changed();
-    if (skin) fillSliders();
+    if (skin || !open) fillSliders();  // (opening the editor filled every row with the body as it was, this one too)
 }
 void onSlideInt(void* u, int32_t v) { slide(u, float(v)); }
 void onSlideFloat(void* u, float v) { slide(u, v); }
