@@ -2730,12 +2730,45 @@ void findIn(uintptr_t lo, uintptr_t hi, bool slow, FindOut& out) {
         a = end;
     }
 }
+#ifdef PENGVIN_NATIVE
+// The two regions of the script heap by the game's own numbers (1.0.2.1; PengVIn's crash report reads the same): the first's start and
+// its pages of 64 KB, 2 MB more behind them; the second's size and start. Read as they are, without asking which pages are in memory:
+// what PengVIn keeps on the card is filled in as it is read.
+struct HeapPart { uintptr_t lo = 0, hi = 0; };
+void heapParts(HeapPart (&part)[2]) {
+    constexpr uint64_t kMost = 256u << 20;
+    uint64_t at = 0, n = 0;
+    auto sane = [](uint64_t a) { return a > 0x10000 && a < 0x7FFFFFFFFFFFull - kMost && (a & 0xFFF) == 0; };
+    if (rd(g_base + 0x0ABCE178, at) && rd(g_base + 0x0ABCE180, n) && sane(at) && n && n <= kMost >> 16) part[0] = {uintptr_t(at), uintptr_t(at + (n << 16) + (2u << 20))};
+    if (rd(g_base + 0x0ABCE1C0, at) && rd(g_base + 0x0ABCE1B0, n) && sane(at) && n && n <= kMost) part[1] = {uintptr_t(at), uintptr_t(at + n)};
+}
+void findInHeap(const HeapPart& part, FindOut& out) {
+    for (uintptr_t p = part.lo; p < part.hi && !g_findStop; p += kPiece) {
+        const uintptr_t to = std::min(p + kPiece, part.hi);
+        uintptr_t at[64];
+        out.bytes += to - p;
+        const size_t got = scanPairs(reinterpret_cast<const uint32_t*>(p), (std::min(to + 8, part.hi) - p) / 4, at, 64);
+        for (size_t i = 0; i < got; ++i) takeObject(at[i], out);
+    }
+}
+#endif
 DWORD findWork() {
     const DWORD t0 = GetTickCount();
     const int who = g_findWho;
     const uintptr_t hint = g_findHint & ~uintptr_t(0xFFFF);
     FindOut out{};
     auto done = [&] { return g_findStop || (who >= 0 && out.S[who]); };
+#ifdef PENGVIN_NATIVE
+    HeapPart parts[2];
+    heapParts(parts);
+    for (const HeapPart& p : parts)
+        if (p.hi && !done()) findInHeap(p, out), out.where = 1;
+    static bool said = false;
+    if (g_findFull && !done() && !said)
+        said = true, logf("Game Record: not in the script heap (%llX-%llX, %llX-%llX: %zu objects): everything is looked through", (unsigned long long)parts[0].lo,
+                          (unsigned long long)parts[0].hi, (unsigned long long)parts[1].lo, (unsigned long long)parts[1].hi, out.objects);
+    if (!done())
+#endif
     if (rd(g_base + kScriptHeap, out.heap) && out.heap > kHeapBack + 0x10000 && out.heap < 0x7FFFFFFFFFFFull)
         findIn((out.heap & ~uintptr_t(0xFFFF)) - kHeapBack, out.heap + kHeapOn, true, out), out.where = 1;
     if (!done() && g_findFull && hint > kNear) findIn(hint - kNear, hint + kNear, false, out), out.where = 2;

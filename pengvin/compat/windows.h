@@ -145,18 +145,24 @@ inline BOOL K32QueryWorkingSetEx(HANDLE, PSAPI_WORKING_SET_EX_INFORMATION* ws, D
         if ((uintptr_t)ws[i].VirtualAddress != first + i * 0x1000) return FALSE;
     // The page map tells pages in memory (bit 63) and swapped out (bit 62) apart from those never used; mincore only the first.
     static const int pagemap = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+    // Shared memory that another mapping filled isn't in this one's page map: so either will do.
     uint64_t map[1024];
-    for (size_t at = 0; pagemap >= 0; at += 1024) {
-        if (at >= n) return TRUE;
+    for (size_t i = 0; i < n; ++i) ws[i].VirtualAttributes.Valid = false;
+    bool told = pagemap >= 0;
+    for (size_t at = 0; told && at < n; at += 1024) {
         const size_t m = n - at < 1024 ? n - at : 1024;
-        if (pread(pagemap, map, m * 8, off_t((first / 0x1000 + at) * 8)) != ssize_t(m * 8)) break;
-        for (size_t i = 0; i < m; ++i) ws[at + i].VirtualAttributes.Valid = (map[i] >> 62) != 0;
+        if (pread(pagemap, map, m * 8, off_t((first / 0x1000 + at) * 8)) != ssize_t(m * 8)) told = false;
+        else for (size_t i = 0; i < m; ++i) ws[at + i].VirtualAttributes.Valid = (map[i] >> 62) != 0;
     }
     unsigned char vec[4096];
     for (size_t at = 0; at < n; at += sizeof vec) {
         const size_t m = n - at < sizeof vec ? n - at : sizeof vec;
-        if (mincore((void*)(first + at * 0x1000), m * 0x1000, vec) != 0) return FALSE;
-        for (size_t i = 0; i < m; ++i) ws[at + i].VirtualAttributes.Valid = (vec[i] & 1) != 0;
+        if (mincore((void*)(first + at * 0x1000), m * 0x1000, vec) != 0) {
+            if (told) continue;
+            return FALSE;
+        }
+        for (size_t i = 0; i < m; ++i)
+            if (vec[i] & 1) ws[at + i].VirtualAttributes.Valid = true;
     }
     return TRUE;
 }

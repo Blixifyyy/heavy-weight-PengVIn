@@ -66,6 +66,17 @@ void chain(int sig, siginfo_t* info, void* uc) {
     sigaction(sig, &dfl, nullptr);  // nothing before us: the fault comes again on return, and ends the process
     if (!info || info->si_code <= 0) raise(sig);
 }
+// From 0.3.3 on PengVIn keeps some of the game's memory on the card and fills a page of it in when a read faults there. So a
+// guarded read that faulted is first tried through PengVIn's own reader, whose fault its handler takes: where that can read, the
+// page is there now and the instruction goes on; where it can't, the address is bad. One that faults on and on is bad too.
+bool filledIn(uintptr_t at, uintptr_t pc) {
+    static thread_local struct { uintptr_t at, pc; ULONGLONG since; int times; } again;
+    const ULONGLONG now = GetTickCount64();
+    if (again.at != at || again.pc != pc || now - again.since > 200) again.at = at, again.pc = pc, again.since = now, again.times = 0;
+    if (++again.times > 32) return false;
+    uint8_t b = 0;
+    return at > 0x10000 && g_host && g_host->memory.read && g_host->memory.read(at, &b, 1);
+}
 void onFault(int sig, siginfo_t* info, void* ucv) {
     const int saved = errno;
     auto* uc = static_cast<ucontext_t*>(ucv);
@@ -75,6 +86,11 @@ void onFault(int sig, siginfo_t* info, void* ucv) {
         const bool watched = write && ((sig == SIGSEGV && info->si_code == SEGV_ACCERR) || (sig == SIGBUS && info->si_code == BUS_ADRERR));
         if (!watched && inCode(uintptr_t(uc->uc_mcontext.gregs[REG_RIP]))) {
             g->armed = false;
+            if (!write && filledIn(uintptr_t(info->si_addr), uintptr_t(uc->uc_mcontext.gregs[REG_RIP]))) {
+                g->armed = true;
+                errno = saved;
+                return;
+            }
             uc->uc_mcontext.gregs[REG_RIP] = greg_t(reinterpret_cast<uintptr_t>(&resume));
             errno = saved;
             return;
@@ -208,6 +224,8 @@ void readMaps() {
             const bool device = strncmp(path, "/dev/", 5) == 0 || strncmp(path, "[vvar", 5) == 0 || strncmp(path, "[vsyscall", 9) == 0;
             DWORD p = PAGE_NOACCESS;
             if (r && !device) p = x ? (w ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ) : (w ? PAGE_READWRITE : PAGE_READONLY);
+            // the game's memory that PengVIn fills in as it is read is shown read only: to the game it isn't
+            if (p == PAGE_READONLY && !*path && perms[3] == 'p') p = PAGE_READWRITE;
             m.push_back({uintptr_t(lo), uintptr_t(hi), p});
         }
         fclose(f);
