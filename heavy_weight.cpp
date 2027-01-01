@@ -5709,11 +5709,26 @@ bool install() {
     logf("face: the way to send a buffer again %s", g_in ? "is in" : "couldn't be put in");
     return g_in;
 }
-void sendAgain(uintptr_t memory, uint32_t len) {
+// A face has its buffer object inside (+0x70: count at +8, stride at +0xC, memory at +0x18). The layer is given that one: Tequila's native
+// version knows a buffer by its object's address and does nothing for one it never saw made (ours: issue 20), the others read memory and
+// length from it. If it isn't as expected, a made-up one as before.
+constexpr uint32_t kBufferIn = 0x70;
+bool sendAgain(uintptr_t face, uintptr_t memory, uint32_t len) {
+    const uintptr_t real = face + kBufferIn;
+    uint32_t n = 0, each = 0;
+    uintptr_t at = 0;
+    if (rd(real + 8, n) && rd(real + 0xC, each) && rd(real + 0x18, at) && at == memory && uint64_t(n) * (each & 0xFFF) >= len && n < 0x1000000) {
+        memcpy(g_page->copy + 32, &real, 8);
+        reinterpret_cast<uint64_t (*)(void*, uint64_t, uint64_t, uint64_t)>(g_base + kFill)(g_page->owner, 0, 0, 0);
+        const uintptr_t own = uintptr_t(g_page->buffer);
+        memcpy(g_page->copy + 32, &own, 8);
+        return true;
+    }
     const uint32_t count = len / 8;
     const uint16_t stride = 8;
     memcpy(g_page->buffer + 8, &count, 4), memcpy(g_page->buffer + 0xC, &stride, 2), memcpy(g_page->buffer + 0x18, &memory, 8);
     reinterpret_cast<uint64_t (*)(void*, uint64_t, uint64_t, uint64_t)>(g_base + kFill)(g_page->owner, 0, 0, 0);
+    return false;
 }
 // faces.bin (research/face/pack.py, then strip.py): for Jason and Lucia, each at four levels of detail, how the game's own buffer is told (its
 // length, entries, first entry and a hash of header and entries) and for each vertex our three shapes at 100 %, in micrometres:
@@ -5889,7 +5904,10 @@ void tick(bool off = false) {
         if (!install()) { g_loaded = -1; return; }
         const std::vector<uint8_t> b = shaped(e.w, e.l, want);
         if (!write(a, b)) continue;
-        sendAgain(a, uint32_t(b.size()));
+        if (!sendAgain(o, a, 0x20 + g_shape[e.w][e.l].n * 8)) {  // (what's in use: the file's length can be more)
+            static bool said = false;
+            if (!said) said = true, logf("face: a face's buffer object isn't where it was: under a native layer faces may keep the game's shape");
+        }
         e.is = want, e.ours = want[0] != 0 || want[1] != 0 || want[2] != 0;
         if (e.l == 0) logf("%s's face: cheeks %.0f%%, jaw %.0f%%, chin %.0f%%", whoName(e.w), want[0], want[1], want[2]);
     }
@@ -6681,7 +6699,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "%s", WS_ID);
     snprintf(out->name, sizeof out->name, "Heavy Weight");
-    snprintf(out->version, sizeof out->version, "1.3.4");
+    snprintf(out->version, sizeof out->version, "1.3.5");
     return KEROSENE_OK;
 }
 
@@ -6790,7 +6808,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     const bool early = !g_patched.empty();
     if (hookSaves()) logf("save watch: %d import(s) of CreateFileW hooked (%s)%s", int(g_patched.size()), g_saveWatch, early ? " since the plugin was loaded" : "");
     else logf("save watch: CreateFileW import not found: stages are not kept per save");
-    logf("Heavy Weight 1.3.4 started (data: %s)", dir);
+    logf("Heavy Weight 1.3.5 started (data: %s)", dir);
     return KEROSENE_OK;
 }
 

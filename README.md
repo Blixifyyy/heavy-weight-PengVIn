@@ -132,7 +132,7 @@ exercises with a weight to pick, in pounds or kilograms, whichever the game is s
 ## You need
 
 - Kerosene with its ViceHook: https://kerosene.gg. Tested with 0.15.0; 0.10.0 or newer should do.
-- Game build 1.0.2.1. Tested under Vodka, Vodka Continued, Tequila and larp-more-better 0.9.1. Other layers (larp and its other forks,
+- Game build 1.0.2.1. Tested under Vodka, Vodka Continued, Tequila (Classic and Native) and larp-more-better 0.9.1. Other layers (larp and its other forks,
   VIctory, darner..) are untested; where the layer differs, faces keep the game's own shape.
 
 ## Install
