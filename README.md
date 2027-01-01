@@ -326,7 +326,8 @@ frame, and for each arm by itself, it works out the angle at which the forearm a
 the arm hangs closer than that, it is turned out to there; a hip that swings away lets it come back. `fit.arm_gap` leaves
 more room, or less. The angle is evened out over about a tenth of a second, so it looks like a soft push. The more the
 elbow is bent, or the arm reaches forward or back, the less it does: a hand on the hip stays there. `fit.arms_out` sets a
-least angle besides.
+least angle besides. Both are left out in cutscenes, and for the character you play while aiming a weapon or using one of the
+game's scenarios.
 
 ## Build
 

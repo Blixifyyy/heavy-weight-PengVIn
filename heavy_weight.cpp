@@ -4699,8 +4699,16 @@ struct Wob { int bone = -1, parent = -1; float share = 0, mix = 0; Keep t; };
 // How much of it an arm gets, as the stages go: the angle is a least one, so a small one of its own would lift an arm that hangs
 // closer than kArmHangs to it at once. With a share the arm goes that part of its way instead.
 struct Shares { float turn = 1.f, hip = 1.f; };
+// While aiming, in a cutscene or in one of the game's scenarios the arms stay as the animation has them: looking down over a gun they hang
+// nearly as in standing, so their angles alone don't tell. How much of the push is left (armsTick): the played ped's, everybody else's.
+std::atomic<float> g_armsLeft[2] = {{1.f}, {1.f}};
+Shares sharesNow(Shares p, bool played) {
+    const float left = g_armsLeft[played ? 0 : 1].load(std::memory_order_relaxed);
+    return {p.turn * left, p.hip * left};
+}
 struct SkelSet { float shoulder = 0, turn = 0, belly = 0, hz = 3, zeta = 0.3f; Swing* swing = nullptr; int anchor[2] = {-1, -1}, above[2] = {-1, -1}, nw = 0; Wob w[kWobs];
     Shares part;         // turn is that of the full body, this how far the stage is towards it
+    bool played = false;
     float gap = kNoGap;  // arms off the hips (metres); the bones for it, each side: upper arm, forearm, hand, clavicle; and the surface: its bones, each point as they see it
     struct Side { int arm[4] = {-1, -1, -1, -1}, by[kRingBones] = {}; bool ok = false; float at[kRings][kRingPoints][kRingShares][3] = {}; } hips[2];
     const RingPoint (*ring)[kRingPoints] = nullptr;
@@ -4771,13 +4779,16 @@ bool marked(const float* v) {
     return (b[0] & 0xFF) == kMark[0] && (b[1] & 0xFF) == kMark[1] && (b[2] & 0xFF) == kMark[2];
 }
 // Arms Out: a hanging arm turned away from the body, in the clavicle's space, the same for both characters: x out along the
-// shoulders, z down (left; up on the right), y back. Nothing in the game does that for a fat body (the same angle on Lucia from Low to our
+// shoulders, z down (left; up on the right), y forward. Nothing in the game does that for a fat body (the same angle on Lucia from Low to our
 // Max). Not so many degrees more but never closer than an angle: the game at times takes the pose it was given back as its own
 // (blended and normalised anew, so no mark survives), and 0.16.0's degrees were added to it again: the arms jumped out. What is
 // done here changes neither the arm's way forward nor the elbow's bend, on which the angle depends: done twice, it's the same.
 // Bent, raised or reaching arms get less and then nothing: hands that hold or touch something stay.
 // q: the upper arm's rotation, f: the forearm's; true: turned.
-constexpr float kDeg = 0.01745329252f, kArmHangs = 14.f, kArmFades = 50.f;  // how far out a hanging arm is by itself
+// An arm pointing forward (aiming, holding, gesturing) also points inward, and its angle out says little: at 60 degrees forward a pistol's
+// arm is 60 inward by itself. The least angle has to fall below any arm's own for it to be left alone (kArmGone), not only by kArmFades:
+// it was turned out by 40 degrees, out of the scope's view.
+constexpr float kDeg = 0.01745329252f, kArmHangs = 14.f, kArmFades = 50.f, kArmGone = 134.f, kHipGone = 90.f;  // how far out a hanging arm is by itself
 float fade(float v, float full, float none) {  // 1 up to full, 0 from none on
     const float t = std::min(1.f, std::max(0.f, (none - v) / (none - full)));
     return t * t * (3.f - 2.f * t);
@@ -4801,15 +4812,16 @@ bool turnOut(float* q, const float* f, float side, float turn, float hip, Shares
     if (!(down > 0.05f)) return false;
     const float out = std::atan2(d[0], down) / kDeg, fwd = std::asin(std::min(1.f, std::fabs(d[1]))) / kDeg;
     const float bend = 2.f * std::acos(std::min(1.f, std::fabs(f[3]))) / kDeg;
-    const float w = fade(fwd, 35.f, 75.f) * fade(bend, 45.f, 100.f);
-    const float fades = (1.f - w) * kArmFades, least = std::max(out, turn > 0 && w > 0 ? out + part.turn * std::max(0.f, kArmHangs + turn / kDeg - fades - out) : -180.f);
+    const bool ahead = d[1] > 0;
+    const float w = (ahead ? fade(fwd, 20.f, 55.f) : fade(fwd, 35.f, 75.f)) * fade(bend, 45.f, 100.f);
+    const float fades = (1.f - w) * kArmGone, least = std::max(out, turn > 0 && w > 0 ? out + part.turn * std::max(0.f, kArmHangs + turn / kDeg - fades - out) : -180.f);
     // The hip's angle is evened out over time and so lags behind the arm: raised to aim, the arm still got the push of the hanging
     // one for most of a second (0.27.3, issue 3). Turned about the axis it now points along, that only twisted it, and the gun
     // pointed at the ground. So it fades here as well, at once, by how far forward the arm points now (nothing pointing ahead),
     // from later on than in hipAngles. Not backwards: an arm swinging back in a walk keeps all of it, for the butt. (An arm far from
     // the hips altogether gets nothing at once anyway: hipAngles.)
-    const float wh = d[1] < 0 ? fade(fwd, 50.f, 80.f) : 1.f;  // (y is back)
-    const float to = hip > -90.f && wh > 0 ? std::max(least, out + part.hip * std::max(0.f, hip + kHipEase - (1.f - wh) * kArmFades - out)) : least;
+    const float wh = ahead ? fade(fwd, 35.f, 60.f) : 1.f;
+    const float to = hip > -90.f && wh > 0 ? std::max(least, out + part.hip * std::max(0.f, hip + kHipEase - (1.f - wh) * kArmGone - out)) : least;
     if (!(out < to - 0.01f)) return false;
     const float h = 0.5f * side * std::min(to - out, 60.f) * kDeg, sn = std::sin(h), cs = std::cos(h);
     const float r[4] = {cs * q[0] + sn * q[2], cs * q[1] + sn * q[3], cs * q[2] - sn * q[0], cs * q[3] - sn * q[1]};  // (0, sn, 0, cs) * q
@@ -4968,9 +4980,9 @@ template <class At> void hipAngles(const SkelSet& k, const float* obj, At slotNo
                 if (!met) continue;
                 // Reaching far forward or back: less, then nothing. Bent: the same, for a hand before the body (held, on the belly, in a pocket)
                 // sooner than for one at its side or behind it, which has no business in the butt.
-                const float behind = std::min(1.f, std::max(0.f, (A[1] - side + 0.06f) / 0.06f));
+                const float behind = std::min(1.f, std::max(0.f, (side - A[1] + 0.06f) / 0.06f));
                 const float f = fade(fwd, 35.f, 75.f) * fade(bend, kHipBend + 35.f * behind, kHipNoBend + 45.f * behind);
-                want = std::max(want, std::max(-89.f, std::min(55.f, most) - (1.f - f) * kArmFades));
+                want = std::max(want, std::max(-89.f, std::min(55.f, most) - (1.f - f) * kHipGone));
             }
         }
         // out at once when a hip comes, back more slowly
@@ -5025,7 +5037,7 @@ void pose(uintptr_t skel) {
                     const float* f = reinterpret_cast<const float*>(buf + size_t(fore) * 48);
                     float q[4];
                     memcpy(q, d, 16);
-                    if (turnOut(d, f, e.side, k->turn, hips ? k->swing->hip[e.side > 0 ? 0 : 1] : -90.f, k->part)) {
+                    if (turnOut(d, f, e.side, k->turn, hips ? k->swing->hip[e.side > 0 ? 0 : 1] : -90.f, sharesNow(k->part, k->played))) {
                         wrote = true;
                         g_turned.fetch_add(1, std::memory_order_relaxed);
                         // the frame only where it holds what the routine has just read
@@ -5134,7 +5146,7 @@ void poseCb(uintptr_t skel) {
 }
 
 // Whose copies are ours: the owner of each bound skeleton's pose jobs, with the maps they use.
-struct Owner { uintptr_t owner = 0, skel = 0, map[4] = {}; int maps = 0, bone[2] = {-1, -1}, fore[2] = {-1, -1}; float rest[2][3] = {}, to[2][3] = {}, side[2] = {}, turn = 0; Shares part; const Swing* hips = nullptr; bool shared = false; };
+struct Owner { uintptr_t owner = 0, skel = 0, map[4] = {}; int maps = 0, bone[2] = {-1, -1}, fore[2] = {-1, -1}; float rest[2][3] = {}, to[2][3] = {}, side[2] = {}, turn = 0; Shares part; bool played = false; const Swing* hips = nullptr; bool shared = false; };
 Owner g_own[kSkels];
 std::atomic_flag g_ownLock = ATOMIC_FLAG_INIT;
 struct OwnLock {
@@ -5181,7 +5193,7 @@ void poseJob(uintptr_t job) {
     if (!o) o = &g_own[0], *o = Owner{};
     if (o->owner != owner) *o = Owner{}, o->owner = owner, o->skel = skel;
     int arms = 0;
-    o->turn = k->turn, o->part = k->part, o->hips = k->gap > kNoGap ? k->swing : nullptr;
+    o->turn = k->turn, o->part = k->part, o->played = k->played, o->hips = k->gap > kNoGap ? k->swing : nullptr;
     for (int i = 0; i < k->n && arms < 2; ++i) {
         const Ent& e = k->e[i];
         if (!e.arm) continue;
@@ -5217,7 +5229,7 @@ bool putArms(uintptr_t frame, size_t lim, const Owner& o) {
         if (rest != 2 && moved != 2) continue;
         if (rest == 2) memcpy(f[0], o.to[0], 12), memcpy(f[1], o.to[1], 12);
         bool turned = false;
-        for (int s = 0; s < 2 && (o.turn > 0 || o.hips); ++s) turned = turnFrame(frame, o.map[m], o.bone[s], o.fore[s], o.side[s], o.turn, o.hips ? o.hips->hip[o.side[s] > 0 ? 0 : 1] : -90.f, o.part, lim) || turned;
+        for (int s = 0; s < 2 && (o.turn > 0 || o.hips); ++s) turned = turnFrame(frame, o.map[m], o.bone[s], o.fore[s], o.side[s], o.turn, o.hips ? o.hips->hip[o.side[s] > 0 ? 0 : 1] : -90.f, sharesNow(o.part, o.played), lim) || turned;
         return turned || rest == 2;
     }
     return false;
@@ -5914,6 +5926,7 @@ void tick(std::vector<Want> peds) {
             if (!openSkel(pk.ped, s)) continue;
             SkelSet& k = S->s[S->ns++];
             k.skel = s.obj, k.sig = s.sig, k.count = s.count, k.n = 0;
+            k.played = pk.who == played;
             k.shoulder = stageShoulder(pk.who, pk.stage) * 0.01f, k.part = stageShares(pk.who, pk.stage), k.turn = stageArmsOut(pk.who, pk.stage) / k.part.turn * kDeg;
             addHips(s, k, g_hipsOn ? stageHips(pk.who, pk.stage) : kNoGap, pk.who);
             S->wide = S->wide || k.shoulder != 0 || k.turn > 0 || k.gap > kNoGap;
@@ -6281,6 +6294,30 @@ void outfitTick(int who, uintptr_t ped) {
     if (ped == lastPed ? sum != last : scene != kNoScene && scene != lastScene) storyOutfit(scene);
     lastPed = ped, last = sum, lastScene = scene;
 }
+// How much of Arms Out and Arms Avoid Hips is left now: gone within a tenth of a second when one of these begins, back more slowly, after
+// the arms have come down.
+void armsTick(Ped me, double dt) {
+    // The aim button says "aiming" with empty hands as well (it opens the interact menu then): only with a weapon in the hand.
+    const int how = (PLAYER::IS_PLAYER_FREE_AIMING(PLAYER::GET_PLAYER_INDEX()) ? 1 : 0) | (CAM::IS_AIM_CAM_ACTIVE() ? 2 : 0) | (CAM::IS_FIRST_PERSON_AIM_CAM_ACTIVE() ? 4 : 0);
+    alignas(16) uint64_t cell[2] = {};
+    bool gun = false, away = false;
+    if (how) {
+        vh::invoke<uint64_t>(0x465FE2ABC5781BB4ull, me, cell, 0, FALSE);  // GET_CURRENT_PED_WEAPON(ped, Hash*, int, bool)
+        const Hash w = Hash(cell[0]);
+        gun = w && (WEAPON::IS_WEAPON_A_GUN(w) || WEAPON::_IS_WEAPON_THROWABLE(w)), away = WEAPON::_IS_PED_CURRENT_WEAPON_HOLSTERED(me);
+    }
+    const bool aim = how && gun && !away;
+    const bool cut = vh::invoke<BOOL>(0x5729033625EDA6F2ull) != 0;  // ANIMSCENE::_IS_CUTSCENE_PLAYING
+    const bool scenario = PED::IS_PED_USING_ANY_SCENARIO(me, FALSE);
+    static double held[2] = {};
+    const bool off[2] = {aim || cut || scenario, cut};
+    const float d = float(std::min(std::max(dt, 0.0), 0.1));
+    for (int i = 0; i < 2; ++i) {
+        held[i] = off[i] ? 0.35 : held[i] - d;
+        const float a = cfit::g_armsLeft[i].load(std::memory_order_relaxed);
+        cfit::g_armsLeft[i].store(off[i] ? std::max(0.f, a - d / 0.1f) : held[i] > 0 ? a : std::min(1.f, a + d / 0.4f), std::memory_order_relaxed);
+    }
+}
 void tick(void*, double dt) {
     g_tickThread = GetCurrentThreadId();
     menuTickOver();
@@ -6347,6 +6384,7 @@ void tick(void*, double dt) {
     drainWeights();
     rowTick();
     outfitTick(who, ped);
+    armsTick(me, dt);
     phaseTick();
     for (int w : {JASON, LUCIA}) muscleTick(w);
     liveTick(who);
@@ -7018,7 +7056,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "%s", WS_ID);
     snprintf(out->name, sizeof out->name, "Heavy Weight");
-    snprintf(out->version, sizeof out->version, "1.3.3");
+    snprintf(out->version, sizeof out->version, "1.3.4");
     return KEROSENE_OK;
 }
 
@@ -7132,7 +7170,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     if (hookSaves()) logf("save watch: %d import(s) of CreateFileW hooked (%s)%s", int(g_patched.size()), g_saveWatch, early ? " since the plugin was loaded" : "");
     else logf("save watch: CreateFileW import not found: stages are not kept per save");
 #endif
-    logf("Heavy Weight 1.3.3 started (data: %s)", dir);
+    logf("Heavy Weight 1.3.4 started (data: %s)", dir);
     return KEROSENE_OK;
 }
 
