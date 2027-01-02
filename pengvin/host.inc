@@ -364,8 +364,6 @@ struct Item {
     Kind kind;
     KeroMenu menu;
     std::string label, desc;
-    std::string show;        // the label shown, where ours is plainer than the addon's
-    KeroItem needs = 0;      // shown only while this switch is on
     int64_t imin = 0, imax = 0, istep = 1, iinit = 0;
     double fmin = 0, fmax = 0, fstep = 0, finit = 0;
     std::vector<std::string> options;
@@ -499,7 +497,6 @@ void cbChoice(uintptr_t u, pengvin_config_id_t, uint32_t v) {
     Item* it = item(KeroItem(u));
     if (userSet(it, double(v))) guarded([&] { reinterpret_cast<KeroIntFn>(it->fn)(it->user, int32_t(v)); });
 }
-std::string plain(std::string t);  // (menu.inc)
 void toast(const std::string& text, uint32_t ms = 4000) {
     if (g_host) g_host->toast(g_host->ctx, view(text), ms);
 }
@@ -527,7 +524,7 @@ void seal() {
         Item& it = g_items[i];
         if (!it.saved) continue;
         const uintptr_t u = uintptr_t(i + 1);
-        const std::string key = keyOf(it), label = it.show.empty() ? it.label : it.show;
+        const std::string key = keyOf(it), label = it.label;
         if (it.kind == K_TOGGLE) {
             it.id = c.register_bool(c.ctx, view(key), view(label), view(it.desc), it.iinit != 0, cbBool, u);
         } else if (it.kind == K_LIST) {
@@ -683,7 +680,7 @@ int32_t kMenuClear(void*, KeroMenu m) {  // the page is filled again next: until
     if (m >= 1 && m <= g_order.size()) g_order[m - 1].clear();
     return KEROSENE_OK;
 }
-void kNotify(void*, const char* text) { toast(plain(text ? text : "")); }
+void kNotify(void*, const char* text) { toast(text ? text : ""); }
 void kLog(void*, int32_t level, const char* text) {
     hostLog(level == KEROSENE_LOG_ERROR ? PENGVIN_LOG_ERROR : level == KEROSENE_LOG_WARNING ? PENGVIN_LOG_WARN : PENGVIN_LOG_INFO, text);
 }
@@ -823,7 +820,6 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(const p
 
         if (kerosene_addon_init(&g_kapi) != KEROSENE_OK) return hostLog(PENGVIN_LOG_ERROR, "the addon did not start"), false;
         addLookRows();  // (Tools: Menu Style and Menu Side, the in-game menu's own)
-        arrangePages();
         seal();
         callbacks->user = 0;
         callbacks->tick = onTick;

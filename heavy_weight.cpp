@@ -389,7 +389,7 @@ std::string bodyText(int who, const Vals& v, int set = 0) {
     const bool mus = set == MUSCLE;
     std::string t = std::string(mus ? "# Heavy Weight: the added muscles of " : "# Heavy Weight: the body of ") + whoName(who) + (set == LEAN ? " at Min" : " at Max") + ". Written by " +
                     (mus ? "Edit Max Muscles" : set == LEAN ? "Edit Min Fat" : "Edit Max Fat") + " in the addon's menu.\r\n"
-                    "# After a change by hand: Reload Settings Files in the menu.\r\n";
+                    "# After a change by hand: Tools > Reload Settings Files.\r\n";
     auto row = [&](const std::string& key) {
         auto it = v.find(key);
         if (it == v.end()) return;
@@ -5411,7 +5411,7 @@ void saveFits() {
     std::ofstream f(g_dir + "garments.ini", std::ios::trunc);
     if (!f) return;
     f << "# Heavy Weight: clothes per garment, percent. size, belly: larger than the body. under, chest, butt, arms: the skin\n"
-         "# smaller below it. hips: the garment smaller there. love: less of the shape's love handles while worn. Delete a line for the default. While the game runs: Reload Settings Files in the menu after a change.\n";
+         "# smaller below it. hips: the garment smaller there. love: less of the shape's love handles while worn. Delete a line for the default. While the game runs: Tools > Reload Settings Files after a change.\n";
     char b[64];
     for (auto& g : g_fits) {
         if (g.second.size >= 0) snprintf(b, sizeof b, "%g", double(g.second.size)), f << "size." << g.first << "=" << b << "\n";
@@ -6041,8 +6041,10 @@ bool install() {
     logf("face: buffers are sent again through the game's writeback%s", op == 0xE8 ? " (PengVIn's hook on it is in)" : " (no hook of PengVIn's on it: card memory may be off, the card reads the game's memory)");
     return true;
 }
-void sendAgain(uintptr_t memory, uint32_t len) {
+// (By its memory alone: the face's buffer object, which 1.3.5 gives other layers, isn't needed.)
+bool sendAgain(uintptr_t, uintptr_t memory, uint32_t len) {
     reinterpret_cast<void(__fastcall*)(uintptr_t, uint64_t)>(g_base + kWriteback)(memory, len);
+    return true;
 }
 #else
 bool install() {
@@ -6070,11 +6072,26 @@ bool install() {
     logf("face: the way to send a buffer again %s", g_in ? "is in" : "couldn't be put in");
     return g_in;
 }
-void sendAgain(uintptr_t memory, uint32_t len) {
+// A face has its buffer object inside (+0x70: count at +8, stride at +0xC, memory at +0x18). The layer is given that one: Tequila's native
+// version knows a buffer by its object's address and does nothing for one it never saw made (ours: issue 20), the others read memory and
+// length from it. If it isn't as expected, a made-up one as before.
+constexpr uint32_t kBufferIn = 0x70;
+bool sendAgain(uintptr_t face, uintptr_t memory, uint32_t len) {
+    const uintptr_t real = face + kBufferIn;
+    uint32_t n = 0, each = 0;
+    uintptr_t at = 0;
+    if (rd(real + 8, n) && rd(real + 0xC, each) && rd(real + 0x18, at) && at == memory && uint64_t(n) * (each & 0xFFF) >= len && n < 0x1000000) {
+        memcpy(g_page->copy + 32, &real, 8);
+        reinterpret_cast<uint64_t(__fastcall*)(void*, uint64_t, uint64_t, uint64_t)>(g_base + kFill)(g_page->owner, 0, 0, 0);
+        const uintptr_t own = uintptr_t(g_page->buffer);
+        memcpy(g_page->copy + 32, &own, 8);
+        return true;
+    }
     const uint32_t count = len / 8;
     const uint16_t stride = 8;
     memcpy(g_page->buffer + 8, &count, 4), memcpy(g_page->buffer + 0xC, &stride, 2), memcpy(g_page->buffer + 0x18, &memory, 8);
     reinterpret_cast<uint64_t(__fastcall*)(void*, uint64_t, uint64_t, uint64_t)>(g_base + kFill)(g_page->owner, 0, 0, 0);
+    return false;
 }
 #endif
 // faces.bin (research/face/pack.py, then strip.py): for Jason and Lucia, each at four levels of detail, how the game's own buffer is told (its
@@ -6251,7 +6268,10 @@ void tick(bool off = false) {
         if (!install()) { g_loaded = -1; return; }
         const std::vector<uint8_t> b = shaped(e.w, e.l, want);
         if (!write(a, b)) continue;
-        sendAgain(a, uint32_t(b.size()));
+        if (!sendAgain(o, a, 0x20 + g_shape[e.w][e.l].n * 8)) {  // (what's in use: the file's length can be more)
+            static bool said = false;
+            if (!said) said = true, logf("face: a face's buffer object isn't where it was: under a native layer faces may keep the game's shape");
+        }
         e.is = want, e.ours = want[0] != 0 || want[1] != 0 || want[2] != 0;
         if (e.l == 0) logf("%s's face: cheeks %.0f%%, jaw %.0f%%, chin %.0f%%", whoName(e.w), want[0], want[1], want[2]);
     }
@@ -7056,7 +7076,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "%s", WS_ID);
     snprintf(out->name, sizeof out->name, "Heavy Weight");
-    snprintf(out->version, sizeof out->version, "1.3.4");
+    snprintf(out->version, sizeof out->version, "1.3.5");
     return KEROSENE_OK;
 }
 
@@ -7170,7 +7190,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     if (hookSaves()) logf("save watch: %d import(s) of CreateFileW hooked (%s)%s", int(g_patched.size()), g_saveWatch, early ? " since the plugin was loaded" : "");
     else logf("save watch: CreateFileW import not found: stages are not kept per save");
 #endif
-    logf("Heavy Weight 1.3.4 started (data: %s)", dir);
+    logf("Heavy Weight 1.3.5 started (data: %s)", dir);
     return KEROSENE_OK;
 }
 
